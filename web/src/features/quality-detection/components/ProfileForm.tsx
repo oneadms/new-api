@@ -131,7 +131,7 @@ export function ProfileForm(props: {
           label={t('Reasoning effort')}
           options={[
             { value: '', label: t('Default') },
-            ...['none', 'minimal', 'low', 'medium', 'high', 'xhigh'].map(
+            ...['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].map(
               (value) => ({ value, label: value })
             ),
           ]}

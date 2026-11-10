@@ -35,6 +35,63 @@ afterEach(() => {
 })
 
 describe('profile configuration', () => {
+  it('saves the selected max reasoning effort without starting detection', async () => {
+    const requests: InternalAxiosRequestConfig[] = []
+    api.defaults.adapter = async (config) => {
+      requests.push(config)
+      return {
+        status: 200,
+        statusText: 'OK',
+        config,
+        headers: {},
+        data: {
+          success: true,
+          data: { ...channel.profile, reasoning_effort: 'max' },
+        },
+      }
+    }
+    const user = userEvent.setup()
+    renderQuality(
+      <ProfileForm channel={channel} prompts={[prompt]} onSaved={vi.fn()} />
+    )
+
+    const effort = screen.getByRole('combobox', { name: 'Reasoning effort' })
+    await user.click(effort)
+    await user.click(await screen.findByRole('option', { name: 'max' }))
+    expect(effort).toHaveTextContent('max')
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+
+    await waitFor(() => expect(requests).toHaveLength(1))
+    expect(requests[0].url).toBe('/api/quality-detection/channels/1')
+    expect(JSON.parse(requests[0].data)).toMatchObject({
+      reasoning_effort: 'max',
+      protocol: channel.profile.protocol,
+      model: channel.profile.model,
+    })
+  })
+
+  it('shows a previously saved max effort as the selected option', async () => {
+    const user = userEvent.setup()
+    renderQuality(
+      <ProfileForm
+        channel={{
+          ...channel,
+          profile: { ...channel.profile, reasoning_effort: 'max' },
+        }}
+        prompts={[prompt]}
+        onSaved={vi.fn()}
+      />
+    )
+
+    const effort = screen.getByRole('combobox', { name: 'Reasoning effort' })
+    expect(effort).toHaveTextContent('max')
+    await user.click(effort)
+    expect(await screen.findByRole('option', { name: 'max' })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    )
+  })
+
   it('allows a disabled profile with a removed model to be corrected and enabled in one save', async () => {
     const requests: InternalAxiosRequestConfig[] = []
     api.defaults.adapter = async (config) => {

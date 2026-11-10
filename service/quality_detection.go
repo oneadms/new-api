@@ -148,7 +148,7 @@ func UpdateQualityChannel(id int, profile model.ChannelQualityProfile) (*model.C
 	if id <= 0 || (profile.ChannelID != 0 && profile.ChannelID != id) || profile.Version < 0 || len(profile.Model) > 256 ||
 		len(profile.PublicAlias) > 128 || (profile.TimeoutSeconds != 0 && (profile.TimeoutSeconds < 60 || profile.TimeoutSeconds > 1800)) ||
 		!slices.Contains([]string{"chat", "responses", "claude"}, profile.Protocol) ||
-		!slices.Contains([]string{"", "none", "minimal", "low", "medium", "high", "xhigh"}, profile.ReasoningEffort) ||
+		!slices.Contains([]string{"", "none", "minimal", "low", "medium", "high", "xhigh", "max"}, profile.ReasoningEffort) ||
 		(profile.PublishSample && profile.PublicAlias == "") || !utf8.ValidString(profile.Model+profile.PublicAlias) {
 		return nil, &QualityValidationError{"Invalid channel quality profile"}
 	}

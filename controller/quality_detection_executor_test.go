@@ -256,6 +256,77 @@ func TestQualityExecutorKeepsProtocolCapsAndActualMappedModel(t *testing.T) {
 	}
 }
 
+func TestQualityMaxReasoningProfileIsSavedAndForwardedUnchanged(t *testing.T) {
+	for _, tc := range []struct {
+		protocol, path, effortField, events string
+		channelType                         int
+		effortValue                         any
+	}{
+		{"chat", "/v1/chat/completions", "reasoning_effort", "data: {\"choices\":[{\"delta\":{\"content\":\"<html>ok</html>\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", constant.ChannelTypeOpenAI, "max"},
+		{"responses", "/v1/responses", "reasoning", "data: {\"type\":\"response.output_text.delta\",\"delta\":\"<html>ok</html>\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n", constant.ChannelTypeOpenAI, map[string]any{"effort": "max"}},
+		{"claude", "/v1/messages", "output_config", "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"<html>ok</html>\"}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n", constant.ChannelTypeAnthropic, map[string]any{"effort": "max"}},
+	} {
+		t.Run(tc.protocol, func(t *testing.T) {
+			var calls atomic.Int32
+			var payload map[string]any
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				assert.Equal(t, tc.path, r.URL.Path)
+				if !assert.NoError(t, common.DecodeJson(r.Body, &payload)) {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, tc.events)
+			}))
+			defer server.Close()
+			qualityExecutorFixture(t, server.URL)
+			require.NoError(t, model.DB.AutoMigrate(&model.ChannelQualityProfile{}, &model.QualityPromptVersion{}))
+			require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", 1).Update("type", tc.channelType).Error)
+			previous, _ := service.GetQualityExecutor()
+			service.RegisterQualityExecutor(channelQualityExecutor{})
+			t.Cleanup(func() { service.RegisterQualityExecutor(previous) })
+			prompts, err := service.ListQualityPrompts()
+			require.NoError(t, err)
+			require.NotEmpty(t, prompts)
+			profile, err := service.UpdateQualityChannel(1, model.ChannelQualityProfile{
+				ChannelID: 1, Enabled: true, Model: "representative", Protocol: tc.protocol,
+				PromptVersionID: prompts[0].ID, ReasoningEffort: "high",
+			})
+			require.NoError(t, err)
+
+			profile.ReasoningEffort = "max"
+			saved, err := service.UpdateQualityChannel(1, *profile)
+			require.NoError(t, err)
+			assert.Equal(t, "max", saved.ReasoningEffort)
+			stored, err := model.GetQualityProfile(1)
+			require.NoError(t, err)
+			assert.Equal(t, "max", stored.ReasoningEffort)
+
+			result, err := (channelQualityExecutor{}).Execute(context.Background(), service.QualityExecutionRequest{
+				ChannelID: stored.ChannelID, Model: stored.Model, Protocol: stored.Protocol,
+				Prompt: service.QualityHTMLInstruction + prompts[0].Content, MaxOutputTokens: 128, ReasoningEffort: stored.ReasoningEffort,
+			}, func(string) error { return nil })
+			require.NoError(t, err)
+			assert.True(t, result.Complete)
+			assert.Equal(t, int32(1), calls.Load())
+			assert.Equal(t, tc.effortValue, payload[tc.effortField])
+			if tc.protocol == "claude" {
+				assert.Equal(t, map[string]any{"type": "adaptive"}, payload["thinking"])
+			}
+
+			invalid := *stored
+			invalid.ReasoningEffort = "unsupported-effort"
+			_, err = service.UpdateQualityChannel(1, invalid)
+			var validationErr *service.QualityValidationError
+			require.ErrorAs(t, err, &validationErr)
+			unchanged, err := model.GetQualityProfile(1)
+			require.NoError(t, err)
+			assert.Equal(t, "max", unchanged.ReasoningEffort)
+		})
+	}
+}
+
 func TestQualityExecutorCancellationReachesTheUpstreamRequest(t *testing.T) {
 	started, stopped := make(chan struct{}), make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
