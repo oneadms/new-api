@@ -152,6 +152,8 @@ export interface TopupInfo {
   waffo_pancake_min_topup?: number
   /** Whether redemption code usage is enabled */
   enable_redemption?: boolean
+  /** Percentage of credited online top-up quota awarded to the direct inviter; 0 disables it. */
+  topup_referral_reward_percent?: number
   /** Whether compliance confirmation has been completed */
   payment_compliance_confirmed?: boolean
   /** Current compliance terms version */

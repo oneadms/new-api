@@ -345,6 +345,9 @@ export function Wallet(props: WalletProps) {
               user={user}
               affiliateLink={affiliateLink}
               onTransfer={() => setTransferDialogOpen(true)}
+              topupReferralRewardPercent={
+                topupInfo?.topup_referral_reward_percent ?? 0
+              }
               complianceConfirmed={
                 topupInfo?.payment_compliance_confirmed !== false
               }

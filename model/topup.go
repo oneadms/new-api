@@ -232,6 +232,7 @@ func RechargeEpay(tradeNo string, actualPaymentMethod string, callerIp string) (
 	}
 
 	var quotaToAdd int
+	var referralReward *topUpReferralReward
 	topUp := &TopUp{}
 	err = DB.Transaction(func(tx *gorm.DB) error {
 		if err := lockForUpdate(tx).Where(refCol+" = ?", tradeNo).First(topUp).Error; err != nil {
@@ -265,7 +266,8 @@ func RechargeEpay(tradeNo string, actualPaymentMethod string, callerIp string) (
 		if err := creditTopUpQuota(tx, topUp.UserId, quotaToAdd, nil); err != nil {
 			return err
 		}
-		return applyRechargeRewardsTx(tx, topUp, int64(quotaToAdd))
+		referralReward, err = applyRechargeRewardsTx(tx, topUp, int64(quotaToAdd))
+		return err
 	})
 	if err != nil {
 		if !errors.Is(err, ErrTopUpNotFound) && !errors.Is(err, ErrPaymentMethodMismatch) && !errors.Is(err, ErrTopUpStatusInvalid) {
@@ -276,6 +278,7 @@ func RechargeEpay(tradeNo string, actualPaymentMethod string, callerIp string) (
 	if alreadyDone {
 		return true, nil
 	}
+	referralReward.record()
 	syncCreditUserQuotaCache(topUp.UserId, quotaToAdd, common.LogText("epay topup"))
 
 	common.SysLog(common.LogText("Epay top-up succeeded trade_no=%s user_id=%d quota_to_add=%d money=%.2f", topUp.TradeNo, topUp.UserId, quotaToAdd, topUp.Money))
@@ -289,6 +292,7 @@ func Recharge(referenceId string, customerId string, callerIp string) (err error
 	}
 
 	var quota int
+	var referralReward *topUpReferralReward
 	topUp := &TopUp{}
 
 	refCol := "`trade_no`"
@@ -331,7 +335,8 @@ func Recharge(referenceId string, customerId string, callerIp string) (err error
 		}); err != nil {
 			return err
 		}
-		return applyRechargeRewardsTx(tx, topUp, int64(quota))
+		referralReward, err = applyRechargeRewardsTx(tx, topUp, int64(quota))
+		return err
 	})
 
 	if err != nil {
@@ -341,6 +346,7 @@ func Recharge(referenceId string, customerId string, callerIp string) (err error
 	if quota == 0 {
 		return nil
 	}
+	referralReward.record()
 	syncCreditUserQuotaCache(topUp.UserId, quota, common.LogText("stripe topup"))
 
 	RecordTopupLog(topUp.UserId, common.NewMessage("Online top-up succeeded, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"quota": logger.FormatQuota(quota), "amount": topUp.Amount}), callerIp, topUp.PaymentMethod, PaymentMethodStripe)
@@ -518,6 +524,7 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 
 	var userId int
 	var quotaToAdd int
+	var referralReward *topUpReferralReward
 	var payMoney float64
 	var paymentMethod string
 
@@ -567,8 +574,10 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 		if err := creditTopUpQuota(tx, topUp.UserId, quotaToAdd, nil); err != nil {
 			return err
 		}
-		if err := applyRechargeRewardsTx(tx, topUp, int64(quotaToAdd)); err != nil {
-			return err
+		var rewardErr error
+		referralReward, rewardErr = applyRechargeRewardsTx(tx, topUp, int64(quotaToAdd))
+		if rewardErr != nil {
+			return rewardErr
 		}
 
 		userId = topUp.UserId
@@ -581,7 +590,12 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 		return err
 	}
 
+	if userId == 0 {
+		return nil
+	}
+
 	// 事务外记录日志，避免阻塞
+	referralReward.record()
 	syncCreditUserQuotaCache(userId, quotaToAdd, common.LogText("manual topup"))
 	RecordTopupLog(userId, common.NewMessage("Administrator completed the order, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"quota": logger.FormatQuota(quotaToAdd), "amount": fmt.Sprintf("%f", payMoney)}), callerIp, paymentMethod, "admin")
 	return nil
@@ -592,6 +606,7 @@ func RechargeCreem(referenceId string, customerEmail string, customerName string
 	}
 
 	var quota int
+	var referralReward *topUpReferralReward
 	topUp := &TopUp{}
 
 	refCol := "`trade_no`"
@@ -650,7 +665,8 @@ func RechargeCreem(referenceId string, customerEmail string, customerName string
 		if err := creditTopUpQuota(tx, topUp.UserId, quota, updateFields); err != nil {
 			return err
 		}
-		return applyRechargeRewardsTx(tx, topUp, int64(quota))
+		referralReward, err = applyRechargeRewardsTx(tx, topUp, int64(quota))
+		return err
 	})
 
 	if err != nil {
@@ -660,6 +676,7 @@ func RechargeCreem(referenceId string, customerEmail string, customerName string
 	if quota == 0 {
 		return nil
 	}
+	referralReward.record()
 	syncCreditUserQuotaCache(topUp.UserId, quota, common.LogText("creem topup"))
 
 	RecordTopupLog(topUp.UserId, common.NewMessage("{{provider}} top-up succeeded, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"provider": "Creem", "quota": quota, "amount": fmt.Sprintf("%.2f", topUp.Money)}), callerIp, topUp.PaymentMethod, PaymentMethodCreem)
@@ -673,6 +690,7 @@ func RechargeWaffo(tradeNo string, callerIp string) (err error) {
 	}
 
 	var quotaToAdd int
+	var referralReward *topUpReferralReward
 	topUp := &TopUp{}
 
 	refCol := "`trade_no`"
@@ -717,13 +735,15 @@ func RechargeWaffo(tradeNo string, callerIp string) (err error) {
 		if err := creditTopUpQuota(tx, topUp.UserId, quotaToAdd, nil); err != nil {
 			return err
 		}
-		return applyRechargeRewardsTx(tx, topUp, int64(quotaToAdd))
+		referralReward, err = applyRechargeRewardsTx(tx, topUp, int64(quotaToAdd))
+		return err
 	})
 
 	if err != nil {
 		common.SysError(common.LogText("waffo topup failed: %s", err.Error()))
 		return errors.New("top-up failed")
 	}
+	referralReward.record()
 	syncCreditUserQuotaCache(topUp.UserId, quotaToAdd, common.LogText("waffo topup"))
 
 	if quotaToAdd > 0 {
@@ -739,6 +759,7 @@ func RechargeWaffoPancake(tradeNo string) (err error) {
 	}
 
 	var quotaToAdd int
+	var referralReward *topUpReferralReward
 	topUp := &TopUp{}
 
 	refCol := "`trade_no`"
@@ -783,13 +804,15 @@ func RechargeWaffoPancake(tradeNo string) (err error) {
 		if err := creditTopUpQuota(tx, topUp.UserId, quotaToAdd, nil); err != nil {
 			return err
 		}
-		return applyRechargeRewardsTx(tx, topUp, int64(quotaToAdd))
+		referralReward, err = applyRechargeRewardsTx(tx, topUp, int64(quotaToAdd))
+		return err
 	})
 
 	if err != nil {
 		common.SysError(common.LogText("waffo pancake topup failed: %s", err.Error()))
 		return errors.New("top-up failed")
 	}
+	referralReward.record()
 	syncCreditUserQuotaCache(topUp.UserId, quotaToAdd, common.LogText("waffo pancake topup"))
 
 	if quotaToAdd > 0 {

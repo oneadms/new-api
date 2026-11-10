@@ -114,10 +114,11 @@ func TestApplyRechargeRewardsIsIdempotentPerTopUp(t *testing.T) {
 	require.NoError(t, DB.Create(&topUp).Error)
 
 	require.NoError(t, DB.Transaction(func(tx *gorm.DB) error {
-		if err := applyRechargeRewardsTx(tx, &topUp, 1_000_000); err != nil {
+		if _, err := applyRechargeRewardsTx(tx, &topUp, 1_000_000); err != nil {
 			return err
 		}
-		return applyRechargeRewardsTx(tx, &topUp, 1_000_000)
+		_, err := applyRechargeRewardsTx(tx, &topUp, 1_000_000)
+		return err
 	}))
 
 	var eventCount int64

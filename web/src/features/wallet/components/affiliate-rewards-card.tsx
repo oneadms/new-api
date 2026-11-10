@@ -25,7 +25,8 @@ import { Card, CardContent } from '@/components/ui/card'
 import { IconBadge } from '@/components/ui/icon-badge'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
-import { formatQuota } from '@/lib/format'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber, formatQuota } from '@/lib/format'
 
 import type { UserWalletData } from '../types'
 
@@ -33,6 +34,7 @@ interface AffiliateRewardsCardProps {
   user: UserWalletData | null
   affiliateLink: string
   onTransfer: () => void
+  topupReferralRewardPercent?: number
   complianceConfirmed?: boolean
   loading?: boolean
 }
@@ -41,10 +43,14 @@ export function AffiliateRewardsCard({
   user,
   affiliateLink,
   onTransfer,
+  topupReferralRewardPercent = 0,
   complianceConfirmed = true,
   loading,
 }: AffiliateRewardsCardProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const hasTopupReferralReward =
+    complianceConfirmed && topupReferralRewardPercent > 0
   if (loading) {
     return (
       <Card data-card-hover='false' className='bg-muted/20 py-0'>
@@ -73,11 +79,25 @@ export function AffiliateRewardsCard({
             <h3 className='truncate text-sm font-semibold'>
               {t('Referral Program')}
             </h3>
-            <p className='text-muted-foreground line-clamp-1 text-xs'>
-              {t(
-                'Earn rewards when users join through your referral link. Transfer accumulated rewards to your balance anytime.'
-              )}
+            <p className='text-muted-foreground text-xs'>
+              {hasTopupReferralReward
+                ? t(
+                    'Earn {{percent}}% of the credited quota from each successful online top-up by users you directly invited. Transfer accumulated rewards to your balance anytime.',
+                    {
+                      percent: formatNumber(topupReferralRewardPercent, locale),
+                    }
+                  )
+                : t(
+                    'Earn rewards when users join through your referral link. Transfer accumulated rewards to your balance anytime.'
+                  )}
             </p>
+            {hasTopupReferralReward && (
+              <p className='text-muted-foreground mt-1 text-xs'>
+                {t(
+                  'Redemption codes, subscription purchases, and balance adjustments by administrators do not earn referral rewards.'
+                )}
+              </p>
+            )}
           </div>
         </div>
 

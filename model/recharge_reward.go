@@ -505,20 +505,20 @@ func GrantUserGroupPasses(request GroupPassGrantRequest) ([]UserGroupPass, error
 	return passes, err
 }
 
-func applyRechargeRewardsTx(tx *gorm.DB, topUp *TopUp, rechargeQuota int64) error {
+func applyRechargeRewardsTx(tx *gorm.DB, topUp *TopUp, rechargeQuota int64) (*topUpReferralReward, error) {
 	if topUp == nil || topUp.Id <= 0 || topUp.UserId <= 0 || rechargeQuota <= 0 {
-		return errors.New("充值奖励事件参数无效")
+		return nil, errors.New("充值奖励事件参数无效")
 	}
 	var existing int64
 	if err := tx.Model(&RechargeRewardEvent{}).Where("top_up_id = ?", topUp.Id).Count(&existing).Error; err != nil {
-		return err
+		return nil, err
 	}
 	if existing > 0 {
-		return nil
+		return nil, nil
 	}
 	settings, err := getRechargeRewardSettingsTx(tx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	templates := make(map[string]GroupPassTemplate, len(settings.GroupPassTemplates))
@@ -537,10 +537,10 @@ func applyRechargeRewardsTx(tx *gorm.DB, topUp *TopUp, rechargeQuota int64) erro
 				continue
 			}
 			expiresAt := now + int64(template.ValidDays)*24*60*60
-			for i := 0; i < rule.Quantity; i++ {
+			for i := range rule.Quantity {
 				sourceId := fmt.Sprintf("topup:%d:rule:%s:%d", topUp.Id, rule.Id, i)
 				if _, err := grantGroupPassTx(tx, topUp.UserId, template, expiresAt, "recharge_rule", sourceId); err != nil {
-					return err
+					return nil, err
 				}
 				grantedCards++
 			}
@@ -560,7 +560,10 @@ func applyRechargeRewardsTx(tx *gorm.DB, topUp *TopUp, rechargeQuota int64) erro
 		ConfigVersion: settings.Version,
 		CreatedAt:     now,
 	}
-	return tx.Create(event).Error
+	if err := tx.Create(event).Error; err != nil {
+		return nil, err
+	}
+	return creditTopUpReferralRewardTx(tx, topUp, rechargeQuota)
 }
 
 func ActivateUserGroupPass(userId, passId int) (*UserGroupPass, error) {

@@ -55,6 +55,26 @@ const quotaSchema = z.object({
   QuotaForNewUser: z.coerce.number().min(0),
   QuotaForInviter: z.coerce.number().min(0),
   QuotaForInvitee: z.coerce.number().min(0),
+  TopUpReferralRewardPercent: z.preprocess(
+    (value) => (value === '' ? undefined : value),
+    z.coerce
+      .number({
+        error: () =>
+          i18next.t(
+            'Top-up referral reward percentage must be between 0 and 100, with at most 2 decimal places'
+          ),
+      })
+      .refine(
+        (value) =>
+          value >= 0 && value <= 100 && Number(value.toFixed(2)) === value,
+        {
+          error: () =>
+            i18next.t(
+              'Top-up referral reward percentage must be between 0 and 100, with at most 2 decimal places'
+            ),
+        }
+      )
+  ),
   TopUpLink: z.string(),
   quota_setting: z.object({
     enable_free_model_pre_consume: z.boolean(),
@@ -90,6 +110,16 @@ export function QuotaSettingsSection({
 }: QuotaSettingsSectionProps) {
   const { t } = useTranslation()
   const updateOption = useUpdateOption()
+  const schema = quotaSchema.refine(
+    (values) => complianceConfirmed || values.TopUpReferralRewardPercent === 0,
+    {
+      path: ['TopUpReferralRewardPercent'],
+      error: () =>
+        t(
+          'Non-zero invitation rewards require compliance confirmation in Payment Gateway settings.'
+        ),
+    }
+  )
   const handleNumberChange =
     (onChange: (value: QuotaInputValue) => void) =>
     (event: ChangeEvent<HTMLInputElement>) => {
@@ -99,7 +129,7 @@ export function QuotaSettingsSection({
 
   const { form, handleSubmit, isDirty, isSubmitting } =
     useSettingsForm<QuotaFormValues>({
-      resolver: zodResolver(quotaSchema) as Resolver<
+      resolver: zodResolver(schema) as Resolver<
         QuotaFormValues,
         unknown,
         QuotaFormValues
@@ -273,6 +303,38 @@ export function QuotaSettingsSection({
                     {t('Quota given to invited users ({{formattedQuota}})', {
                       formattedQuota: formatQuotaInputValue(field.value),
                     })}
+                  </FormDescription>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+
+            <FormField
+              control={form.control}
+              name='TopUpReferralRewardPercent'
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('Top-up referral reward (%)')}</FormLabel>
+                  <FormControl>
+                    <Input
+                      type='number'
+                      min={0}
+                      max={100}
+                      step={0.01}
+                      value={field.value ?? ''}
+                      onChange={field.onChange}
+                      name={field.name}
+                      onBlur={field.onBlur}
+                      ref={field.ref}
+                    />
+                  </FormControl>
+                  <FormDescription>
+                    {t(
+                      'Reward the direct inviter with a percentage of the quota actually credited by each successful online top-up. Set to 0 to disable. Registration rewards are unchanged.'
+                    )}{' '}
+                    {t(
+                      'Redemption codes, subscription purchases, and balance adjustments by administrators do not earn referral rewards.'
+                    )}
                   </FormDescription>
                   <FormMessage />
                 </FormItem>
