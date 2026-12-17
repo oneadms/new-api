@@ -181,8 +181,17 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		}
 	}
 
+	// 上游没有给 usage 时的回退估算。只有本轮确实产出过内容或工具调用，或以正常
+	// 终态结束，才按本地估算的 prompt tokens 计费；整条流空结束（上游 200 后直接
+	// EOF，或只发了流内 error 帧）时不产生可计费用量，避免为失败请求扣输入费。
+	billsPromptEstimate := responseTextBuilder.Len() > 0 || toolCount > 0 ||
+		(info.StreamStatus != nil && info.StreamStatus.ResponseOutcome() == string(relaycommon.ResponseOutcomeCompleted))
 	if !containStreamUsage {
-		usage = service.ResponseText2Usage(c, responseTextBuilder.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
+		promptTokens := 0
+		if billsPromptEstimate {
+			promptTokens = info.GetEstimatePromptTokens()
+		}
+		usage = service.ResponseText2Usage(c, responseTextBuilder.String(), info.UpstreamModelName, promptTokens)
 		usage.CompletionTokens += toolCount * 7
 	}
 
@@ -202,6 +211,12 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 func observeStreamChoices(info *relaycommon.RelayInfo, data string, seen map[string]struct{}, names *[]string) {
 	var streamResponse dto.ChatCompletionsStreamResponse
 	if err := common.UnmarshalJsonStr(data, &streamResponse); err != nil {
+		return
+	}
+	// 部分 OpenAI 兼容网关在流内用 error 帧报告失败（外层仍是 HTTP 200），
+	// 记为协议级失败，供收尾判定与计费门控识别。
+	if oaiError := streamResponse.GetOpenAIError(); oaiError != nil {
+		info.StreamStatus.MarkFailed(fmt.Sprint(oaiError.Code), oaiError.Type, 0)
 		return
 	}
 	for _, choice := range streamResponse.Choices {

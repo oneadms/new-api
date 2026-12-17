@@ -706,3 +706,54 @@ func TestAzureHostedWebSearch(t *testing.T) {
 		})
 	}
 }
+
+// 上游以 HTTP 200 返回空流或流内 error 帧时，Chat Completions 回退估算不得
+// 为失败请求计输入费；正常产出内容或带 finish_reason 的流仍按估算计费。
+func TestOaiStreamHandlerEmptyOrFailedStreamDoesNotBillPrompt(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() {
+		constant.StreamingTimeout = oldTimeout
+	})
+
+	for _, tc := range []struct {
+		name          string
+		body          string
+		wantPrompt    int
+		wantComplete  int
+		wantStatus    string
+		wantEndReason relaycommon.StreamEndReason
+	}{
+		{name: "empty stream", body: "", wantStatus: "ok", wantEndReason: relaycommon.StreamEndReasonEOF},
+		{name: "in-band error frame", body: "data: {\"error\":{\"message\":\"rate limited\",\"type\":\"upstream_error\",\"code\":4011}}\n\n", wantStatus: "error", wantEndReason: relaycommon.StreamEndReasonEOF},
+		{name: "content without usage", body: "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n", wantPrompt: 7, wantComplete: 1, wantStatus: "ok", wantEndReason: relaycommon.StreamEndReasonEOF},
+		{name: "finish reason without content", body: "data: {\"id\":\"chatcmpl-2\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n", wantPrompt: 7, wantStatus: "ok", wantEndReason: relaycommon.StreamEndReasonEOF},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			c.Set(common.RequestIdKey, "openai-stream-billing-test")
+			info := &relaycommon.RelayInfo{
+				OriginModelName: "gpt-4o", IsStream: true, DisablePing: true, StartTime: time.Now(),
+				RelayFormat: types.RelayFormatOpenAI, RelayMode: relayconstant.RelayModeChatCompletions,
+				ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-4o"},
+			}
+			info.SetEstimatePromptTokens(7)
+			resp := &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(tc.body)),
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			}
+
+			usage, apiErr := OaiStreamHandler(c, info, resp)
+			require.Nil(t, apiErr)
+			require.NotNil(t, usage)
+			assert.Equal(t, tc.wantPrompt, usage.PromptTokens)
+			assert.Equal(t, tc.wantComplete, usage.CompletionTokens)
+			assert.Equal(t, tc.wantEndReason, info.StreamStatus.EndReason)
+			log := service.GenerateTextOtherInfo(c, info, 1, 1, 1, 0, 1, 0, 1).Snapshot()["stream_status"].(map[string]any)
+			assert.Equal(t, tc.wantStatus, log["status"])
+		})
+	}
+}

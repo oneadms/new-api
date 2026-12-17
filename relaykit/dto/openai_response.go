@@ -152,6 +152,15 @@ type ChatCompletionsStreamResponse struct {
 	SystemFingerprint *string                               `json:"system_fingerprint"`
 	Choices           []ChatCompletionsStreamResponseChoice `json:"choices"`
 	Usage             *Usage                                `json:"usage"`
+	Error             any                                   `json:"error,omitempty"`
+}
+
+// GetOpenAIError 提取流内 error 帧；正常数据块返回 nil。
+func (c *ChatCompletionsStreamResponse) GetOpenAIError() *types.OpenAIError {
+	if c == nil {
+		return nil
+	}
+	return GetOpenAIError(c.Error)
 }
 
 func (c *ChatCompletionsStreamResponse) IsFinished() bool {
