@@ -173,6 +173,8 @@ Tasks that touch none of these (for example unrelated frontend work, authenticat
 
 ### Project Governance
 
+**Deployment (owner's infrastructure):** The owner deploys this fork with **k3s** on the host `152.53.167.188`; the application workloads run in the **`production`** namespace. Pushing to `main` publishes the image through the `Publish Docker image (Multi-arch)` workflow to `ghcr.io/oneadms/new-api` (`latest` and `main-<short-sha>`); that workflow only publishes the image and does not roll the cluster. "Deploy" therefore always includes rolling `deploy/new-api` in the `production` namespace and confirming the running digest and `data.version` from `/api/status`. Host access, the rollout procedure and the rollback path are documented in the local Codex skill `server-152-53-167-188`; use it instead of searching for credentials. Never write host passwords or tokens into this repository.
+
 **Protected project information:** The following project-related information is strictly protected and MUST NOT be modified, deleted, replaced, or removed under any circumstances:
 
 - Any references, mentions, branding, metadata, or attributions related to **nеw-аρi** (the project name/identity)
