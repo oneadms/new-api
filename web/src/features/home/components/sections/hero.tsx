@@ -24,6 +24,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 
+import { HolidayGreeting } from '@/components/holiday-greeting'
 import { Button } from '@/components/ui/button'
 import { useStatus } from '@/hooks/use-status'
 import { cn } from '@/lib/utils'
@@ -56,6 +57,7 @@ export function Hero(props: HeroProps) {
     <section className={cn('home-hero', props.className)}>
       <div className='home-container home-hero-grid'>
         <div className='home-hero-copy'>
+          <HolidayGreeting className='mb-4' />
           <p className='home-eyebrow'>
             <span className='home-signal-dot' />
             {t('AI Application Infrastructure Foundation')}

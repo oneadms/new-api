@@ -29,6 +29,7 @@ import { useEffect } from 'react'
 
 import { MusicPlayer } from '@/components/music-player'
 import { NavigationProgress } from '@/components/navigation-progress'
+import { Snowfall } from '@/components/snowfall'
 import { Toaster } from '@/components/ui/sonner'
 import { ThemeCustomizationProvider } from '@/context/theme-customization-provider'
 import { saveAffiliateCode } from '@/features/auth/lib/storage'
@@ -97,6 +98,7 @@ function RootComponent() {
     <ThemeCustomizationProvider>
       <NavigationProgress />
       <Outlet />
+      <Snowfall />
       <MusicPlayer />
       <Toaster closeButton duration={5000} position='top-center' richColors />
       {import.meta.env.MODE === 'development' && (
