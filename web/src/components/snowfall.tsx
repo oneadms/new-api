@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useEffect, useRef } from 'react'
 
-import { isChristmasSeason } from '@/lib/holiday-season'
+import { isSnowfallSeason } from '@/lib/holiday-season'
 import { useThemeColor } from '@/lib/theme-color'
 
 type Snowflake = {
@@ -97,12 +97,12 @@ function drawFlakes(
 }
 
 /**
- * Lightweight snowfall overlay. Renders nothing outside the Christmas window or
- * when the visitor asks for less motion, and never intercepts pointer events.
+ * Lightweight snowfall overlay through New Year. Shows a still frame for
+ * reduced motion and never intercepts pointer events.
  */
 export function Snowfall() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
-  const isActive = isChristmasSeason()
+  const isActive = isSnowfallSeason()
   const foreground = useThemeColor('--foreground')
 
   useEffect(() => {

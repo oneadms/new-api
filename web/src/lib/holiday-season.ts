@@ -29,3 +29,13 @@ export function isChristmasSeason(now = new Date()): boolean {
   const day = now.getDate()
   return day >= CHRISTMAS_FIRST_DAY && day <= CHRISTMAS_LAST_DAY
 }
+
+// Snowfall continues through New Year's Day without extending the greeting.
+export function isSnowfallSeason(now = new Date()): boolean {
+  const month = now.getMonth()
+  const day = now.getDate()
+  return (
+    (month === CHRISTMAS_MONTH_INDEX && day >= CHRISTMAS_FIRST_DAY) ||
+    (month === 0 && day === 1)
+  )
+}

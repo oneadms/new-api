@@ -50,9 +50,21 @@ describe('Snowfall', () => {
     expect(canvas).toHaveClass('fixed')
   })
 
-  test('renders nothing outside the Christmas window', () => {
-    renderOn(new Date(2026, 11, 27, 12))
+  test.each([new Date(2026, 11, 27, 12), new Date(2027, 0, 1, 23, 59, 59)])(
+    'keeps snowfall visible through New Year (%s)',
+    (date) => {
+      renderOn(date)
 
-    expect(document.querySelector('canvas')).not.toBeInTheDocument()
-  })
+      expect(document.querySelector('canvas')).toBeInTheDocument()
+    }
+  )
+
+  test.each([new Date(2026, 11, 23, 23, 59, 59), new Date(2027, 0, 2, 0)])(
+    'hides snowfall outside the holiday window (%s)',
+    (date) => {
+      renderOn(date)
+
+      expect(document.querySelector('canvas')).not.toBeInTheDocument()
+    }
+  )
 })
