@@ -187,3 +187,52 @@ it.each(['waiting', 'ended'])(
     ).toEqual(player)
   }
 )
+
+it('keeps the same jump arc when a horizontal key splits a server tick', () => {
+  const frame = { at: 100, tickMs: 40, snapshot }
+  const inputs = [initial, { seq: 2, input: jump, sentAt: 100 }]
+  const diagonal = { ...jump, right: true }
+  const split = [...inputs, { seq: 3, input: diagonal, sentAt: 120 }]
+  const straight = predictLocalPlayer(frame, inputs, jump, 140, 260)
+  const moving = predictLocalPlayer(frame, split, diagonal, 140, 260)
+  expect(straight?.y).toBeCloseTo(791.88)
+  expect(moving?.y).toBeCloseTo(791.88)
+  expect(moving?.x).toBeCloseTo(205.2)
+})
+
+it('does not reverse an ascending player when a late correction is slightly below the last frame', () => {
+  const rising = { ...player, on_ground: false, y: 700, vy: -600 }
+  const correction = { ...rising, y: 702, vy: -610 }
+  const rendered = smoothLocalPlayer(rising, correction, 16)
+  expect(rendered?.y).toBeLessThan(rising.y)
+  expect(rendered?.y).toBeGreaterThan(690)
+})
+
+it('plants the feet on the platform on the landing frame instead of easing above it', () => {
+  const falling = { ...player, on_ground: false, y: 810, vy: 520 }
+  expect(smoothLocalPlayer(falling, player, 16)).toMatchObject({
+    y: 825,
+    on_ground: true,
+  })
+})
+
+it('keeps remote players in the air until their interpolated feet reach the ground', () => {
+  const falling = { ...player, on_ground: false, y: 805, vy: 500 }
+  const frames = [
+    { at: 100, tickMs: 40, snapshot: { ...snapshot, players: [falling] } },
+    { at: 140, tickMs: 40, snapshot: { ...snapshot, server_time: 10040 } },
+  ]
+  expect(interpolateBattleSnapshot(frames, 176)?.players[0]).toMatchObject({
+    y: 815,
+    on_ground: false,
+  })
+  expect(interpolateBattleSnapshot(frames, 196)?.players[0]).toMatchObject({
+    y: 825,
+    on_ground: true,
+  })
+})
+
+it('holds the last predicted altitude when no newer snapshot arrives', () => {
+  const frozen = { ...player, on_ground: false, y: 730, vy: -650 }
+  expect(smoothLocalPlayer(frozen, frozen, 16)?.y).toBe(frozen.y)
+})

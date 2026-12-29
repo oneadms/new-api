@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { expect, it, vi } from 'vitest'
 
 import { getCanvasMetrics, resizeCanvas } from '../lib/canvas'
-import { fighterPose } from '../lib/fighter'
+import { fighterPose, fighterStance } from '../lib/fighter'
 import type { BattlePlayer } from '../types'
 
 const player: BattlePlayer = {
@@ -67,4 +67,19 @@ it('shows the throwing pose in midair and resumes falling after release', () => 
   expect(fighterPose(air, false, 0)).toBe('jump')
   expect(fighterPose(air, true, 0)).toBe('throw')
   expect(fighterPose({ ...air, vy: 200 }, false, 0)).toBe('fall')
+})
+
+it('keeps the cap stack at the same height when tucked legs extend at the apex', () => {
+  const rising = fighterStance('jump', -10)
+  const apex = fighterStance('fall', 0)
+  const descending = fighterStance('fall', 110)
+  const landed = fighterStance('idle', 0)
+  expect(rising.lift).toBeGreaterThan(0)
+  expect(apex.lift).toEqual(rising.lift)
+  expect(descending.lift).toBeLessThan(apex.lift)
+  expect(descending.lift).toBeGreaterThan(0)
+  expect(landed.lift).toBe(0)
+  for (const stance of [rising, apex, descending]) {
+    expect(stance.height + stance.lift).toBe(landed.height)
+  }
 })

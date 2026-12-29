@@ -576,9 +576,8 @@ export function Battle() {
     const invalidLabel = t('Invalid')
     let frame = 0
     let lastLobbyFrame = -Infinity
-    const draw = () => {
+    const draw = (now: number) => {
       frame = window.requestAnimationFrame(draw)
-      const now = performance.now()
       if (connectionState !== 'connected') {
         // No simulation in the lobby. Limit ambient animation and allow assets
         // that finish decoding after the first frame to appear on the next.
@@ -604,7 +603,8 @@ export function Battle() {
       const predictedPlayer = smoothLocalPlayer(
         predictedPlayerRef.current,
         targetPlayer,
-        dtMs
+        dtMs,
+        snapshotFrameRef.current?.tickMs
       )
       predictedPlayerRef.current = predictedPlayer
       drawBattleCanvas(
@@ -619,7 +619,7 @@ export function Battle() {
         now < throwUntilRef.current
       )
     }
-    draw()
+    frame = window.requestAnimationFrame(draw)
     return () => {
       window.cancelAnimationFrame(frame)
       observer.disconnect()

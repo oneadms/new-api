@@ -46,6 +46,18 @@ export function fighterPose(
   return Math.floor(now / 110) % 2 === 0 ? 'stride' : 'sprint'
 }
 
+// The jump sprite is shorter because its knees are tucked, not because its
+// head moved. Keep the crown on the trajectory while the legs unfold.
+export function fighterStance(
+  pose: Pose,
+  vy: number
+): { height: number; lift: number } {
+  let lift = 0
+  if (pose === 'jump') lift = 9
+  if (pose === 'fall') lift = 9 * Math.max(0, 1 - vy / 220)
+  return { height: 72 - lift, lift }
+}
+
 // Return the crown in the same coordinates as the feet so the stacked caps
 // follow the lean of each pose, even when the fighter turns around.
 export function drawFighter(

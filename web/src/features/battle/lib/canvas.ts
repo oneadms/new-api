@@ -25,7 +25,7 @@ import type {
   BattleSnapshot,
 } from '../types'
 import { drawArena } from './arena'
-import { drawFighter, fighterPose } from './fighter'
+import { drawFighter, fighterPose, fighterStance } from './fighter'
 
 export type CanvasMetrics = {
   scale: number
@@ -349,7 +349,7 @@ function drawPlayer(
   const feet = point.y + 35 * scale
   const capCount = Math.max(0, Math.floor(player.cap_stack))
   const pose = fighterPose(player, isThrowing, now)
-  const height = pose === 'jump' ? 63 : 72
+  const stance = fighterStance(pose, player.vy)
   ctx.save()
   ctx.globalAlpha = player.alive ? 1 : 0.58
   if (player.on_ground) {
@@ -367,9 +367,9 @@ function drawPlayer(
     ctx,
     pose,
     point.x,
-    feet,
+    feet - stance.lift * scale,
     player.direction,
-    height * scale
+    stance.height * scale
   )
   ctx.shadowBlur = 0
   drawCapStack(

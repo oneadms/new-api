@@ -195,6 +195,7 @@ export function predictLocalPlayer(
       active,
       !jumpHeld && (active.jump || active.up),
       (end - cursor) / 1000,
+      tickMs / 1000,
       playerSpeed,
       snapshot.map_width,
       snapshot.map_height,
@@ -223,7 +224,8 @@ export function mergeLocalPlayer(
 export function smoothLocalPlayer(
   previous: BattlePlayer | null,
   target: BattlePlayer | null,
-  dtMs: number
+  dtMs: number,
+  tickMs = defaultTickMs
 ): BattlePlayer | null {
   if (!target) return null
   if (
@@ -244,12 +246,25 @@ export function smoothLocalPlayer(
   // from network corrections, not the player's own movement every frame.
   const dt = Math.max(dtMs, 0) / 1000
   const travelX = Math.abs(target.vx) * dt
-  const travelY = Math.max(Math.abs(previous.vy), Math.abs(target.vy)) * dt
   const residual = Math.exp(-Math.max(dtMs, 0) / correctionSmoothingMs)
+  let y = target.y
+  if (
+    !previous.on_ground &&
+    !target.on_ground &&
+    target.y > playerHeight / 2 &&
+    previous.vy !== target.vy
+  ) {
+    // Continue the arc while absorbing a timing correction. Following the sign
+    // of dy instead would briefly reverse a jump on a late acknowledgement.
+    const velocity = (previous.vy + target.vy + (gravity * tickMs) / 1000) / 2
+    const travel = Math.min(velocity, maxFallSpeed) * dt
+    y = lerp(previous.y + travel, target.y, 1 - residual)
+    y = Math.max(playerHeight / 2, y)
+  }
   return {
     ...target,
     x: target.x - (dx - clamp(dx, -travelX, travelX)) * residual,
-    y: target.y - (dy - clamp(dy, -travelY, travelY)) * residual,
+    y,
   }
 }
 
@@ -279,8 +294,12 @@ function interpolatePlayers(
   return next.map((player) => {
     const before = previousById.get(player.user_id)
     if (!before || before.alive !== player.alive) return player
+    if (progress === 0) return before
+    const landing = !before.on_ground && player.on_ground && progress < 1
     return {
       ...player,
+      on_ground: player.on_ground && !landing,
+      vy: landing ? before.vy : lerp(before.vy, player.vy, progress),
       x: lerp(before.x, player.x, progress),
       y: lerp(before.y, player.y, progress),
     }
@@ -309,6 +328,7 @@ function movePlayer(
   input: BattleInput,
   jumpPressed: boolean,
   dt: number,
+  tick: number,
   playerSpeed: number,
   mapWidth: number,
   mapHeight: number,
@@ -341,12 +361,13 @@ function movePlayer(
     player.on_ground = false
   }
 
-  player.vy = Math.min(
-    player.vy + gravity * dt + (input.down ? fastFallAcceleration * dt : 0),
-    maxFallSpeed
-  )
+  const acceleration = gravity + (input.down ? fastFallAcceleration : 0)
   const oldY = player.y
-  player.y += player.vy * dt
+  // The server advances by (vy + a * tick) * tick. Use the parabola through
+  // those same tick positions, even when a key event splits a tick in two.
+  const velocity = player.vy + (acceleration * (dt + tick)) / 2
+  player.y += Math.min(velocity, maxFallSpeed) * dt
+  player.vy = Math.min(player.vy + acceleration * dt, maxFallSpeed)
   resolveVertical(player, oldY, input, platforms, mapHeight)
 }
 
