@@ -3,6 +3,7 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -1473,4 +1474,31 @@ func UpdateUserSetting(c *gin.Context) {
 	}
 
 	common.ApiSuccessT(c, "Settings updated", nil)
+}
+
+func GetReferralDashboard(c *gin.Context) {
+	page := common.GetPageQuery(c)
+	if page.Page < 1 || page.PageSize < 1 || page.Page > math.MaxInt/page.PageSize {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if raw, ok := c.GetQuery("inviter_id"); ok {
+		id, err := strconv.Atoi(raw)
+		if err != nil || id <= 0 {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		if err := model.GetReferralInvitees(page, id); err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		common.ApiSuccess(c, page)
+		return
+	}
+	dashboard, err := model.GetReferralDashboard(page, strings.TrimSpace(c.Query("keyword")))
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, dashboard)
 }

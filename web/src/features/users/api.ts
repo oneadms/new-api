@@ -267,3 +267,35 @@ export async function adminUnbindCustomOAuth(
   )
   return res.data
 }
+
+export type ReferralStats = {
+  invitees: number
+  earned: number
+  available: number
+}
+export type ReferralUser = {
+  id: number
+  username: string
+  display_name: string
+  created_at: number
+} & Partial<ReferralStats>
+
+type ReferralPage = Partial<ReferralStats> & {
+  total: number
+  items: ReferralUser[]
+}
+
+export async function getReferrals(params: {
+  p: number
+  page_size: number
+  keyword?: string
+  inviter_id?: number
+}): Promise<ReferralPage> {
+  const response = await api.get<ApiResponse<ReferralPage>>(
+    '/api/user/referrals',
+    { params }
+  )
+  const result = requireServerSuccess(response.data)
+  if (!result.data) throw new Error('Invalid response')
+  return result.data
+}

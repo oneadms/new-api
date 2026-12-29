@@ -86,6 +86,7 @@ func TestTopUpReferralDatabaseMatrix(t *testing.T) {
 			require.NoError(t, db.Raw(query).Scan(&version).Error)
 			t.Logf("database version: %s", version)
 
+			t.Run("dashboard", testReferralDashboard)
 			t.Run("configuration", testTopUpReferralConfiguration)
 			t.Run("settlement", testTopUpReferralSettlement)
 			t.Run("eligibility", testTopUpReferralEligibility)
@@ -367,4 +368,28 @@ func testTopUpReferralConcurrentInvitees(t *testing.T) {
 	assert.Equal(t, 250_020, inviter.AffQuota)
 	assert.Equal(t, 250_030, inviter.AffHistoryQuota)
 	assert.Equal(t, 7, inviter.AffCount)
+}
+
+func testReferralDashboard(t *testing.T) {
+	resetTopUpReferralFixture(t, "0")
+	require.NoError(t, DB.Create(&User{Id: 4, Username: "unpaid", AffCode: "four", InviterId: 2}).Error)
+	require.NoError(t, DB.Delete(&User{}, 3).Error)
+	result, err := GetReferralDashboard(&common.PageInfo{Page: 1, PageSize: 1}, "")
+	require.NoError(t, err)
+	assert.Equal(t, 2, result.Total)
+	assert.Equal(t, ReferralStats{Invitees: 2, Earned: 30, Available: 20}, result.ReferralStats)
+	rows := result.Items.([]ReferralInviter)
+	require.Len(t, rows, 1)
+	assert.Equal(t, 2, rows[0].ID)
+	assert.Equal(t, ReferralStats{Invitees: 1, Earned: 30, Available: 20}, rows[0].ReferralStats)
+	page := &common.PageInfo{Page: 1, PageSize: 10}
+	require.NoError(t, GetReferralInvitees(page, 2))
+	assert.Equal(t, 1, page.Total)
+	invitees := page.Items.([]ReferralUser)
+	require.Len(t, invitees, 1)
+	assert.Equal(t, "unpaid", invitees[0].Username)
+	filtered, err := GetReferralDashboard(page, "grandparent")
+	require.NoError(t, err)
+	assert.Equal(t, 1, filtered.Total)
+	assert.Equal(t, ReferralStats{Invitees: 1}, filtered.ReferralStats)
 }
