@@ -232,11 +232,12 @@ jobs:
           echo "amd64_digest=$amd64_digest" >> "$GITHUB_OUTPUT"
 
   deploy_production:
-    name: Deploy and verify production k3s
+    name: Rolling deploy and verify production k3s
     needs: create_manifests
     if: github.repository == 'oneadms/new-api' && github.ref == 'refs/heads/main' && !inputs.tag
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    # Allow for pre-pull and both the rollout and rollback timeouts.
+    timeout-minutes: 25
     permissions:
       contents: read
     environment: production

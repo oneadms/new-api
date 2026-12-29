@@ -17,16 +17,21 @@ kube=(/usr/local/bin/kubectl --kubeconfig=/etc/rancher/k3s/k3s.yaml -n productio
 exec 9>/run/lock/new-api-cd.lock
 flock -n 9
 "${kube[@]}" rollout status deploy/new-api --timeout=60s
-pod=$("${kube[@]}" get pods -l app=new-api -o json)
-previous_image=$(python3 -c '
+
+# The old pod may still be draining SSE requests after rollout status succeeds.
+running_image() {
+  "${kube[@]}" get pods -l app=new-api -o json | python3 -c '
 import json, sys
 pods = json.load(sys.stdin)["items"]
 running = [s["imageID"] for p in pods if not p["metadata"].get("deletionTimestamp")
+           if any(c["type"] == "Ready" and c["status"] == "True" for c in p["status"].get("conditions", []))
            for s in p["status"].get("containerStatuses", []) if s["name"] == "new-api" and s["ready"]]
 if len(running) != 1:
-    sys.exit("Expected exactly one ready new-api container")
-print(running[0])
-' <<< "$pod")
+    sys.exit("Expected exactly one ready new-api pod")
+print(running[0])'
+}
+
+previous_image=$(running_image)
 if [[ "$previous_image" != "$repo"@sha256:* || ! "${previous_image##*@}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
   echo 'Could not identify a pinned rollback image' >&2
   exit 1
@@ -40,30 +45,80 @@ check_version() {
     python3 -c 'import json, sys; print(json.load(sys.stdin)["data"]["version"])'
 }
 
-previous_version=$(check_version)
-if [[ "$previous_image" == "$image" || "$previous_image" == "$repo@$platform_digest" ]] && [[ "$previous_version" == "$version" ]]; then
-  echo "$version is already deployed and healthy"
-  exit 0
-fi
-
-echo "Deploying $image; rollback image: $previous_image"
-timeout 180 /usr/local/bin/k3s ctr images pull --hosts-dir /var/lib/rancher/k3s/agent/etc/containerd/certs.d "$image" > /dev/null
-
 verify_deployment() {
-  "${kube[@]}" rollout status deploy/new-api --timeout=150s || return 1
-  local running_version running_image
-  running_image=$("${kube[@]}" get pods -l app=new-api -o jsonpath='{.items[0].status.containerStatuses[?(@.name=="new-api")].imageID}') || return 1
-  running_version=$(check_version) || return 1
-  echo "Running image: $running_image; /api/status version: $running_version"
-  [[ "$running_version" == "$version" && ( "$running_image" == "$image" || "$running_image" == "$repo@$platform_digest" ) ]]
+  local expected_version=$1 expected_image=$2 alternate_image=$3 actual_version actual_image
+  "${kube[@]}" rollout status deploy/new-api --timeout=420s || return 1
+  actual_image=$(running_image) || return 1
+  actual_version=$(check_version) || return 1
+  echo "Running image: $actual_image; /api/status version: $actual_version"
+  [[ "$actual_version" == "$expected_version" && ( "$actual_image" == "$expected_image" || "$actual_image" == "$alternate_image" ) ]]
 }
 
-"${kube[@]}" set image deploy/new-api "new-api=$image"
-if ! verify_deployment; then
-  echo 'Deployment verification failed; restoring previous image' >&2
-  "${kube[@]}" set image deploy/new-api "new-api=$previous_image"
-  "${kube[@]}" rollout status deploy/new-api --timeout=150s
-  [[ "$(check_version)" == "$previous_version" ]]
+previous_version=$(check_version)
+previous_revision=$("${kube[@]}" get deploy new-api -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}')
+previous_template_image=$("${kube[@]}" get deploy new-api -o jsonpath='{.spec.template.spec.containers[?(@.name=="new-api")].image}')
+if [[ ! "$previous_revision" =~ ^[1-9][0-9]*$ || "$previous_template_image" != "$repo"@sha256:* ]]; then
+  echo 'Rollback requires a revision with a pinned image' >&2
+  exit 1
+fi
+
+echo "Deploying $image; rollback revision: $previous_revision ($previous_image)"
+if [[ "$previous_image" != "$image" && "$previous_image" != "$repo@$platform_digest" ]]; then
+  timeout 180 /usr/local/bin/k3s ctr images pull --hosts-dir /var/lib/rancher/k3s/agent/etc/containerd/certs.d "$image" > /dev/null
+fi
+
+# Apply the strategy and pod template atomically, even for a same-image policy update.
+# Only the validated digest and version above are interpolated into the patch.
+"${kube[@]}" patch deploy new-api --type=strategic --patch-file=/dev/stdin <<PATCH
+spec:
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  minReadySeconds: 10
+  template:
+    spec:
+      # Allow endpoint removal before SIGTERM, then HTTP/SSE drain and final cleanup.
+      terminationGracePeriodSeconds: 330
+      containers:
+        - name: new-api
+          image: $image
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: SHUTDOWN_TIMEOUT_SECONDS
+              value: "300"
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/usr/bin/sleep", "10"]
+          startupProbe:
+            httpGet: null
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - >-
+                  wget --no-proxy -qO- -T 3 -t 1 http://127.0.0.1:3000/api/status
+                  | grep -F '"version":"$version"' >/dev/null
+            periodSeconds: 5
+            timeoutSeconds: 4
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /api/status
+              port: 3000
+            periodSeconds: 5
+            timeoutSeconds: 3
+            successThreshold: 2
+            failureThreshold: 3
+PATCH
+
+if ! verify_deployment "$version" "$image" "$repo@$platform_digest"; then
+  # Restore the previous probes as well as the pinned image, keeping RollingUpdate.
+  echo 'Deployment verification failed; restoring previous revision' >&2
+  "${kube[@]}" rollout undo deploy/new-api --to-revision="$previous_revision"
+  verify_deployment "$previous_version" "$previous_image" "$previous_template_image"
   echo "Restored $previous_version" >&2
   exit 1
 fi
