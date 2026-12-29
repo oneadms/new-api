@@ -42,15 +42,14 @@ import {
 } from '@/components/ui/dialog'
 import {
   Empty,
-  EmptyContent,
   EmptyDescription,
   EmptyHeader,
-  EmptyMedia,
   EmptyTitle,
 } from '@/components/ui/empty'
 import { Input } from '@/components/ui/input'
 import { Kbd, KbdGroup } from '@/components/ui/kbd'
 import { formatQuota } from '@/lib/format'
+import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { getBattleStatus } from './api'
@@ -538,46 +537,54 @@ export function Battle() {
   }, [sendInput])
 
   useEffect(() => {
+    const motion = window.matchMedia('(prefers-reduced-motion: reduce)')
     let frame = 0
-    const draw = () => {
-      const canvas = canvasRef.current
-      if (canvas) {
-        const now = window.performance?.now() ?? Date.now()
-        const interpolatedSnapshot = interpolateBattleSnapshot(
-          snapshotBufferRef.current,
-          now - snapshotInterpolationDelayMs
-        )
-        const targetPlayer = predictLocalPlayer(
-          snapshotFrameRef.current,
-          inputHistoryRef.current,
-          inputRef.current,
-          now,
-          snapshotFrameRef.current?.snapshot.player_speed ?? playerSpeed
-        )
-        const dtMs =
-          renderAtRef.current === null ? 16 : now - renderAtRef.current
-        renderAtRef.current = now
-        const predictedPlayer = smoothLocalPlayer(
-          predictedPlayerRef.current,
-          targetPlayer,
-          dtMs
-        )
-        predictedPlayerRef.current = predictedPlayer
-        drawBattleCanvas(
-          canvas,
-          mergeLocalPlayer(
-            interpolatedSnapshot ?? snapshotRef.current,
-            predictedPlayer
-          ),
-          t('Forgive Cap Battle'),
-          t('Invalid')
-        )
-      }
+    let lastLobbyFrame = -Infinity
+    const draw = (now: number) => {
       frame = window.requestAnimationFrame(draw)
+      const canvas = canvasRef.current
+      if (!canvas) return
+      if (connectionState !== 'connected') {
+        // No simulation in the lobby. Limit ambient animation and allow assets
+        // that finish decoding after the first frame to appear on the next.
+        if (now - lastLobbyFrame >= (motion.matches ? 200 : 1000 / 30)) {
+          drawBattleCanvas(canvas, null, '', motion.matches)
+          lastLobbyFrame = now
+        }
+        return
+      }
+      const interpolatedSnapshot = interpolateBattleSnapshot(
+        snapshotBufferRef.current,
+        now - snapshotInterpolationDelayMs
+      )
+      const targetPlayer = predictLocalPlayer(
+        snapshotFrameRef.current,
+        inputHistoryRef.current,
+        inputRef.current,
+        now,
+        snapshotFrameRef.current?.snapshot.player_speed ?? playerSpeed
+      )
+      const dtMs = renderAtRef.current === null ? 16 : now - renderAtRef.current
+      renderAtRef.current = now
+      const predictedPlayer = smoothLocalPlayer(
+        predictedPlayerRef.current,
+        targetPlayer,
+        dtMs
+      )
+      predictedPlayerRef.current = predictedPlayer
+      drawBattleCanvas(
+        canvas,
+        mergeLocalPlayer(
+          interpolatedSnapshot ?? snapshotRef.current,
+          predictedPlayer
+        ),
+        t('Invalid'),
+        motion.matches
+      )
     }
-    draw()
+    draw(performance.now())
     return () => window.cancelAnimationFrame(frame)
-  }, [playerSpeed, t])
+  }, [connectionState, playerSpeed, t])
 
   useEffect(() => {
     const handleKey = (event: KeyboardEvent, pressed: boolean) => {
@@ -655,7 +662,6 @@ export function Battle() {
   const status = battleStatus.data
   const events = snapshot?.events ?? []
   const connected = connectionState === 'connected'
-  const showPreJoinRules = !connected
   const hideRoomInput = Boolean(status?.hide_room_input)
   const joinBlockMessage = status ? battleJoinBlockMessage(status) : undefined
   const canAffordJoin = !joinBlockMessage
@@ -751,8 +757,8 @@ export function Battle() {
   }
 
   return (
-    <div className='flex h-full min-h-[calc(100vh-4rem)] flex-col gap-4 overflow-y-auto p-4 md:p-6 lg:overflow-hidden'>
-      <div className='flex flex-col gap-3 border-b pb-4 lg:flex-row lg:items-center lg:justify-between'>
+    <div className='@container/battle flex h-full flex-col gap-4 overflow-y-auto p-4 md:p-6'>
+      <div className='flex shrink-0 flex-col gap-3 @5xl/battle:flex-row @5xl/battle:items-center @5xl/battle:justify-between'>
         <div>
           <h1 className='text-2xl font-semibold tracking-normal'>
             {t('Forgive Cap Battle')}
@@ -773,7 +779,18 @@ export function Battle() {
           </div>
         </div>
 
-        <div className='flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center'>
+        <div className='flex flex-wrap items-center gap-2'>
+          <div className='text-muted-foreground mr-auto flex items-center gap-1.5 pr-2 text-sm'>
+            {connected ? (
+              <Wifi
+                aria-hidden
+                className='size-4 text-emerald-600 dark:text-emerald-400'
+              />
+            ) : (
+              <WifiOff aria-hidden className='size-4' />
+            )}
+            <span role='status'>{connectionLabel}</span>
+          </div>
           {hideRoomInput ? (
             <div className='border-input bg-muted/40 flex h-9 items-center rounded-md border px-3 text-sm font-medium whitespace-nowrap'>
               {t('Lobby')}
@@ -784,7 +801,7 @@ export function Battle() {
               onChange={(event) => setRoomId(event.target.value)}
               disabled={connected || connectionState === 'connecting'}
               placeholder={t('Lobby')}
-              className='h-9 w-full sm:w-44'
+              className='h-9 w-32 grow sm:w-44 sm:grow-0'
               aria-label={t('Room')}
             />
           )}
@@ -797,18 +814,12 @@ export function Battle() {
             <CircleHelp data-icon='inline-start' />
             {t('Game rules')}
           </Button>
-          <Button
-            onClick={connected ? requestDisconnect : connect}
-            disabled={joinDisabled}
-            className='h-9'
-          >
-            {connected ? (
+          {connected && (
+            <Button onClick={requestDisconnect} variant='outline'>
               <LogOut data-icon='inline-start' />
-            ) : (
-              <Gamepad2 data-icon='inline-start' />
-            )}
-            {connected ? t('Leave') : t('Join')}
-          </Button>
+              {t('Leave')}
+            </Button>
+          )}
           <Button
             type='button'
             variant='outline'
@@ -822,66 +833,88 @@ export function Battle() {
         </div>
       </div>
 
-      <div className='grid flex-none gap-4 lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(0,1fr)_320px]'>
-        <div className='relative min-h-[420px] overflow-hidden rounded-md border bg-slate-950'>
-          <canvas
-            ref={canvasRef}
-            className='h-full min-h-[420px] w-full touch-none'
-          />
-          <div className='absolute top-3 left-3 flex items-center gap-2 rounded-md border border-white/10 bg-slate-950/80 px-3 py-2 text-xs text-slate-100 backdrop-blur'>
-            {connected ? (
-              <Wifi className='size-4 text-emerald-300' />
-            ) : (
-              <WifiOff className='size-4 text-slate-400' />
-            )}
-            <span>{connectionLabel}</span>
+      <div className='grid flex-none gap-4 @4xl/battle:min-h-[480px] @4xl/battle:flex-1 @4xl/battle:grid-cols-[minmax(0,1fr)_17rem] @4xl/battle:grid-rows-[minmax(0,1fr)]'>
+        <div className='@container flex min-w-0 flex-col overflow-hidden rounded-2xl bg-[#102d38] text-white shadow-sm'>
+          <div className='relative aspect-video w-full @4xl/battle:aspect-auto @4xl/battle:min-h-44 @4xl/battle:flex-1'>
+            <canvas
+              ref={canvasRef}
+              role='img'
+              aria-label={t('Forgive Cap Battle')}
+              className='absolute inset-0 size-full'
+            />
           </div>
-          {showPreJoinRules && (
-            <div className='bg-background/88 absolute inset-0 flex items-center justify-center p-4 backdrop-blur-sm'>
-              <BattleRulesEmptyState
-                controls={ruleControls}
-                notes={ruleNotes}
+          {!connected && (
+            <Empty className='flex-none items-start rounded-none p-4 text-left @lg:flex-row @lg:items-center @lg:justify-between @lg:px-6'>
+              <EmptyHeader className='max-w-none items-start gap-1'>
+                <EmptyTitle className='text-lg font-bold text-white @xl:text-xl'>
+                  {t('Ready to stack green caps?')}
+                </EmptyTitle>
+                <EmptyDescription className='text-teal-50/80'>
+                  {t('Read the rules, then join the room when you are ready.')}
+                </EmptyDescription>
+                {joinBlockReason && (
+                  <p
+                    role='alert'
+                    className='text-sm font-medium text-amber-200'
+                  >
+                    {joinBlockReason}
+                  </p>
+                )}
+              </EmptyHeader>
+              <Button
+                type='button'
+                onClick={connect}
                 disabled={joinDisabled}
-                blockReason={joinBlockReason}
-                onJoin={connect}
-                onOpenRules={() => setRulesOpen(true)}
-              />
-            </div>
+                className='h-11 w-full bg-emerald-300 text-base font-bold text-emerald-950 shadow-[0_3px_0_#168464] hover:bg-emerald-200 @lg:w-auto @lg:min-w-32'
+              >
+                <Gamepad2 data-icon='inline-start' className='size-5' />
+                {t('Join')}
+              </Button>
+            </Empty>
           )}
+          <BattleControlList controls={ruleControls} compact />
         </div>
 
-        <aside className='flex min-h-0 flex-col gap-4 lg:overflow-y-auto lg:pr-1'>
-          <section className='shrink-0 rounded-md border p-4'>
-            <h2 className='text-base font-medium'>{t('Round')}</h2>
-            <div className='mt-3 grid grid-cols-2 gap-3 text-sm'>
-              <Stat
-                label={t('Gain')}
-                value={formatQuota(me?.round_gain ?? 0)}
-              />
-              <Stat
-                label={t('Loss')}
-                value={formatQuota(me?.round_loss ?? 0)}
-              />
-              <Stat
-                label={t('Caps on head')}
-                value={String(me?.cap_stack ?? 0)}
-              />
-              <Stat label={t('Power-up')} value={capStormLabel} />
-              {status?.match_mode_enabled && (
-                <Stat label={t('Match')} value={matchLabel} />
-              )}
-              {status?.match_mode_enabled &&
-                (status.match_entry_quota ?? 0) > 0 && (
-                  <Stat
-                    label={t('Match deposit')}
-                    value={formatQuota(status.match_entry_quota)}
-                  />
+        <aside className='flex min-h-0 flex-col gap-4 @4xl/battle:overflow-y-auto @4xl/battle:pr-1'>
+          {!connected && (
+            <section className='shrink-0 rounded-xl border p-4'>
+              <h2 className='mb-3 font-medium'>{t('Game rules')}</h2>
+              <RuleNotes notes={ruleNotes.slice(0, 3)} />
+            </section>
+          )}
+          {(connected || snapshot) && (
+            <section className='shrink-0 rounded-xl border p-4'>
+              <h2 className='text-base font-medium'>{t('Round')}</h2>
+              <div className='mt-3 grid grid-cols-2 gap-3 text-sm'>
+                <Stat
+                  label={t('Gain')}
+                  value={formatQuota(me?.round_gain ?? 0)}
+                />
+                <Stat
+                  label={t('Loss')}
+                  value={formatQuota(me?.round_loss ?? 0)}
+                />
+                <Stat
+                  label={t('Caps on head')}
+                  value={String(me?.cap_stack ?? 0)}
+                />
+                <Stat label={t('Power-up')} value={capStormLabel} />
+                {status?.match_mode_enabled && (
+                  <Stat label={t('Match')} value={matchLabel} />
                 )}
-              <Stat label={t('Movement')} value={movementLabel} />
-            </div>
-          </section>
+                {status?.match_mode_enabled &&
+                  (status.match_entry_quota ?? 0) > 0 && (
+                    <Stat
+                      label={t('Match deposit')}
+                      value={formatQuota(status.match_entry_quota)}
+                    />
+                  )}
+                <Stat label={t('Movement')} value={movementLabel} />
+              </div>
+            </section>
+          )}
 
-          <section className='shrink-0 rounded-md border p-4'>
+          <section className='shrink-0 rounded-xl border p-4'>
             <h2 className='text-base font-medium'>{t('Limits')}</h2>
             <div className='text-muted-foreground mt-3 space-y-2 text-sm'>
               <LimitRow
@@ -914,7 +947,7 @@ export function Battle() {
             </div>
           </section>
 
-          <section className='shrink-0 rounded-md border p-4'>
+          <section className='shrink-0 rounded-xl border p-4'>
             <h2 className='text-base font-medium'>{t('Leaderboard')}</h2>
             <div className='mt-3 space-y-2'>
               {leaderboard.length > 0 ? (
@@ -933,7 +966,7 @@ export function Battle() {
             </div>
           </section>
 
-          <section className='shrink-0 rounded-md border p-4'>
+          <section className='shrink-0 rounded-xl border p-4'>
             <h2 className='text-base font-medium'>{t('Events')}</h2>
             <div className='text-muted-foreground mt-3 max-h-44 space-y-2 overflow-auto text-sm'>
               {events.length > 0 ? (
@@ -996,54 +1029,6 @@ export function Battle() {
   )
 }
 
-function BattleRulesEmptyState(props: {
-  controls: RuleControl[]
-  notes: string[]
-  disabled: boolean
-  blockReason?: string
-  onJoin: () => void
-  onOpenRules: () => void
-}) {
-  const { t } = useTranslation()
-
-  return (
-    <Empty className='bg-background/95 max-w-3xl border shadow-sm'>
-      <EmptyHeader>
-        <EmptyMedia variant='icon'>
-          <Gamepad2 />
-        </EmptyMedia>
-        <EmptyTitle>{t('Ready to stack green caps?')}</EmptyTitle>
-        <EmptyDescription>
-          {t('Read the rules, then join the room when you are ready.')}
-        </EmptyDescription>
-      </EmptyHeader>
-      <EmptyContent className='max-w-2xl'>
-        <BattleControlList controls={props.controls} compact />
-        <RuleNotes notes={props.notes.slice(0, 3)} />
-        {props.blockReason && (
-          <div className='text-destructive text-center text-sm font-medium'>
-            {props.blockReason}
-          </div>
-        )}
-        <div className='flex w-full flex-col gap-2 sm:flex-row sm:justify-center'>
-          <Button
-            type='button'
-            onClick={props.onJoin}
-            disabled={props.disabled}
-          >
-            <Gamepad2 data-icon='inline-start' />
-            {t('Join')}
-          </Button>
-          <Button type='button' variant='outline' onClick={props.onOpenRules}>
-            <CircleHelp data-icon='inline-start' />
-            {t('Game rules')}
-          </Button>
-        </div>
-      </EmptyContent>
-    </Empty>
-  )
-}
-
 function BattleRulesDialog(props: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -1086,20 +1071,40 @@ function BattleControlList(props: {
   compact?: boolean
 }) {
   return (
-    <dl className='grid w-full gap-2 text-sm sm:grid-cols-2'>
+    <dl
+      className={
+        props.compact
+          ? 'flex w-full flex-wrap justify-center gap-x-4 gap-y-2 border-t border-white/10 bg-black/15 px-4 py-3 text-xs text-teal-50'
+          : 'grid w-full gap-2 text-sm sm:grid-cols-2'
+      }
+    >
       {props.controls.map((control) => (
         <div
           key={control.label}
-          className='bg-background/70 flex items-center justify-between gap-3 rounded-md border px-3 py-2 text-left'
+          className={cn(
+            'flex items-center gap-2',
+            !props.compact &&
+              'bg-background/70 justify-between rounded-md border px-3 py-2 text-left'
+          )}
         >
           <dt>
             <KbdGroup>
               {control.keys.map((key) => (
-                <Kbd key={key}>{key}</Kbd>
+                <Kbd
+                  key={key}
+                  className={cn(
+                    props.compact &&
+                      'bg-teal-50 font-bold text-teal-950 shadow-[0_2px_0_#83b8bc]'
+                  )}
+                >
+                  {key}
+                </Kbd>
               ))}
             </KbdGroup>
           </dt>
-          <dd className='text-muted-foreground'>{control.label}</dd>
+          <dd className={cn(!props.compact && 'text-muted-foreground')}>
+            {control.label}
+          </dd>
         </div>
       ))}
     </dl>
