@@ -53,11 +53,12 @@ import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { getBattleStatus } from './api'
-import { drawBattleCanvas } from './lib/canvas'
+import { drawBattleCanvas, resizeCanvas } from './lib/canvas'
 import {
   cloneBattleInput,
   interpolateBattleSnapshot,
   mergeLocalPlayer,
+  nextBattleFrame,
   predictLocalPlayer,
   smoothLocalPlayer,
   trimBattleInputHistory,
@@ -89,7 +90,6 @@ const battleJoinDepositMessage =
 const hudUpdateIntervalMs = 150
 const inputSendIntervalMs = 50
 const inputHeartbeatIntervalMs = 250
-const snapshotInterpolationDelayMs = 120
 const snapshotBufferLimit = 16
 const defaultPlayerSpeed = 260
 
@@ -295,6 +295,8 @@ function parseBattleServerMessage(data: string): BattleServerMessage | null {
 export function Battle() {
   const { t } = useTranslation()
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const arenaRef = useRef<HTMLCanvasElement | null>(null)
+  const throwUntilRef = useRef(0)
   const wsRef = useRef<WebSocket | null>(null)
   const inputRef = useRef<BattleInput>(createEmptyInput())
   const inputSeqRef = useRef(0)
@@ -348,7 +350,22 @@ export function Battle() {
   const publishSnapshot = useCallback(
     (nextSnapshot: BattleSnapshot) => {
       const now = window.performance?.now() ?? Date.now()
-      const frame = { at: now, snapshot: nextSnapshot }
+      const previous = snapshotFrameRef.current
+      if (
+        previous &&
+        previous.snapshot.match_phase !== nextSnapshot.match_phase
+      ) {
+        snapshotBufferRef.current = []
+        predictedPlayerRef.current = null
+        throwUntilRef.current = 0
+        if (nextSnapshot.match_phase === 'running') inputHistoryRef.current = []
+      }
+      const frame = nextBattleFrame(
+        previous,
+        nextSnapshot,
+        now,
+        inputHistoryRef.current
+      )
       snapshotRef.current = nextSnapshot
       snapshotFrameRef.current = frame
       snapshotBufferRef.current = [...snapshotBufferRef.current, frame].slice(
@@ -397,6 +414,9 @@ export function Battle() {
     const seq = inputSeqRef.current + 1
     inputSeqRef.current = seq
     lastInputSentAtRef.current = now
+    if (input.shoot && !lastInputSentRef.current?.shoot) {
+      throwUntilRef.current = now + 160
+    }
     lastInputSentRef.current = input
     inputHistoryRef.current = trimBattleInputHistory(
       [...inputHistoryRef.current, { seq, input, sentAt: now }],
@@ -464,6 +484,7 @@ export function Battle() {
     lastInputSentAtRef.current = 0
     lastInputSentRef.current = null
     inputHistoryRef.current = []
+    throwUntilRef.current = 0
     snapshotRef.current = null
     snapshotFrameRef.current = null
     snapshotBufferRef.current = []
@@ -538,24 +559,38 @@ export function Battle() {
 
   useEffect(() => {
     const motion = window.matchMedia('(prefers-reduced-motion: reduce)')
+    const canvas = canvasRef.current
+    const arena = arenaRef.current
+    if (!canvas || !arena) return
+    const resize = () => {
+      resizeCanvas(canvas)
+      if (arena.width !== canvas.width || arena.height !== canvas.height) {
+        arena.width = canvas.width
+        arena.height = canvas.height
+      }
+    }
+    resize()
+    const observer = new ResizeObserver(resize)
+    observer.observe(canvas)
+    window.addEventListener('resize', resize)
+    const invalidLabel = t('Invalid')
     let frame = 0
     let lastLobbyFrame = -Infinity
-    const draw = (now: number) => {
+    const draw = () => {
       frame = window.requestAnimationFrame(draw)
-      const canvas = canvasRef.current
-      if (!canvas) return
+      const now = performance.now()
       if (connectionState !== 'connected') {
         // No simulation in the lobby. Limit ambient animation and allow assets
         // that finish decoding after the first frame to appear on the next.
         if (now - lastLobbyFrame >= (motion.matches ? 200 : 1000 / 30)) {
-          drawBattleCanvas(canvas, null, '', motion.matches)
+          drawBattleCanvas(canvas, arena, null, '', motion.matches)
           lastLobbyFrame = now
         }
         return
       }
       const interpolatedSnapshot = interpolateBattleSnapshot(
         snapshotBufferRef.current,
-        now - snapshotInterpolationDelayMs
+        now
       )
       const targetPlayer = predictLocalPlayer(
         snapshotFrameRef.current,
@@ -574,16 +609,22 @@ export function Battle() {
       predictedPlayerRef.current = predictedPlayer
       drawBattleCanvas(
         canvas,
+        arena,
         mergeLocalPlayer(
           interpolatedSnapshot ?? snapshotRef.current,
           predictedPlayer
         ),
-        t('Invalid'),
-        motion.matches
+        invalidLabel,
+        motion.matches,
+        now < throwUntilRef.current
       )
     }
-    draw(performance.now())
-    return () => window.cancelAnimationFrame(frame)
+    draw()
+    return () => {
+      window.cancelAnimationFrame(frame)
+      observer.disconnect()
+      window.removeEventListener('resize', resize)
+    }
   }, [connectionState, playerSpeed, t])
 
   useEffect(() => {
@@ -836,6 +877,11 @@ export function Battle() {
       <div className='grid flex-none gap-4 @4xl/battle:min-h-[480px] @4xl/battle:flex-1 @4xl/battle:grid-cols-[minmax(0,1fr)_17rem] @4xl/battle:grid-rows-[minmax(0,1fr)]'>
         <div className='@container flex min-w-0 flex-col overflow-hidden rounded-2xl bg-[#102d38] text-white shadow-sm'>
           <div className='relative aspect-video w-full @4xl/battle:aspect-auto @4xl/battle:min-h-44 @4xl/battle:flex-1'>
+            <canvas
+              ref={arenaRef}
+              aria-hidden='true'
+              className='absolute inset-0 size-full'
+            />
             <canvas
               ref={canvasRef}
               role='img'

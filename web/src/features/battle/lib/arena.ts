@@ -22,10 +22,37 @@ import type { BattlePlatform } from '../types'
 import type { CanvasMetrics } from './canvas'
 
 let scenery: HTMLImageElement | undefined
-let cache: { key: string; canvas: HTMLCanvasElement } | undefined
+const layers = new WeakMap<
+  HTMLCanvasElement,
+  {
+    width: number
+    height: number
+    ready: boolean
+    metrics: CanvasMetrics
+    platforms?: BattlePlatform[]
+  }
+>()
+
+function samePlatforms(
+  previous?: BattlePlatform[],
+  current?: BattlePlatform[]
+): boolean {
+  if (previous === current) return true
+  if (!previous || !current || previous.length !== current.length) return false
+  return previous.every((p, i) => {
+    const next = current[i]
+    return (
+      p.x === next.x &&
+      p.y === next.y &&
+      p.w === next.w &&
+      p.h === next.h &&
+      p.one_way === next.one_way
+    )
+  })
+}
 
 export function drawArena(
-  ctx: CanvasRenderingContext2D,
+  canvas: HTMLCanvasElement,
   metrics: CanvasMetrics,
   platforms: BattlePlatform[] | undefined
 ): void {
@@ -33,62 +60,68 @@ export function drawArena(
     scenery = new Image()
     scenery.src = backgroundUrl
   }
-  const { width, height } = ctx.canvas
+  const { width, height } = canvas
   const { offsetX, offsetY, scale } = metrics
   const ready = scenery.complete && scenery.naturalWidth > 0
-  const layout =
-    platforms
-      ?.map((p) => [p.x, p.y, p.w, p.h, p.one_way].join(','))
-      .join('|') ?? 'lobby'
-  const key = [width, height, offsetX, offsetY, scale, ready, layout].join(':')
-  if (cache?.key !== key) {
-    const canvas = document.createElement('canvas')
-    canvas.width = width
-    canvas.height = height
-    const layer = canvas.getContext('2d')
-    if (!layer) return
-    if (ready) {
-      const cover = Math.max(
-        width / scenery.naturalWidth,
-        height / scenery.naturalHeight
-      )
-      const w = scenery.naturalWidth * cover
-      const h = scenery.naturalHeight * cover
-      layer.drawImage(scenery, (width - w) / 2, (height - h) / 2, w, h)
-    } else {
-      const sky = layer.createLinearGradient(0, 0, 0, height)
-      sky.addColorStop(0, '#66bbce')
-      sky.addColorStop(0.55, '#ffe8bb')
-      sky.addColorStop(1, '#448797')
-      layer.fillStyle = sky
-      layer.fillRect(0, 0, width, height)
-    }
-    if (platforms) {
-      // Continue the mountains into the letterbox but delineate the playable area.
-      layer.fillStyle = '#0e293dcc'
-      layer.beginPath()
-      layer.rect(0, 0, width, height)
-      layer.rect(offsetX, offsetY, metrics.width, metrics.height)
-      layer.fill('evenodd')
-      layer.translate(offsetX, offsetY)
-      layer.scale(scale, scale)
-      for (const p of platforms) {
-        if (p.h > p.w) drawPillar(layer, p)
-      }
-      for (const p of platforms) {
-        if (p.h <= p.w) drawRoof(layer, p.x, p.y, p.w, p.h, p.one_way)
-      }
-    } else {
-      layer.translate(offsetX, offsetY)
-      layer.scale(scale, scale)
-      drawRoof(layer, -offsetX / scale, 706, 570 + offsetX / scale, 68, true)
-      drawRoof(layer, 1050, 648, 550 + offsetX / scale, 68, true)
-      drawLantern(layer, 122, -offsetY / scale, 2.7)
-      drawLantern(layer, 1490, -offsetY / scale, 2)
-    }
-    cache = { key, canvas }
+  // Snapshots allocate new arrays even when the level is unchanged. Keep the
+  // scenery on its own canvas so the compositor can reuse the same pixels.
+  const last = layers.get(canvas)
+  if (
+    last &&
+    last.width === width &&
+    last.height === height &&
+    last.ready === ready &&
+    last.metrics.scale === scale &&
+    last.metrics.offsetX === offsetX &&
+    last.metrics.offsetY === offsetY &&
+    samePlatforms(last.platforms, platforms)
+  ) {
+    return
   }
-  ctx.drawImage(cache.canvas, 0, 0)
+  const layer = canvas.getContext('2d')
+  if (!layer) return
+  layer.save()
+  if (ready) {
+    const cover = Math.max(
+      width / scenery.naturalWidth,
+      height / scenery.naturalHeight
+    )
+    const w = scenery.naturalWidth * cover
+    const h = scenery.naturalHeight * cover
+    layer.drawImage(scenery, (width - w) / 2, (height - h) / 2, w, h)
+  } else {
+    const sky = layer.createLinearGradient(0, 0, 0, height)
+    sky.addColorStop(0, '#66bbce')
+    sky.addColorStop(0.55, '#ffe8bb')
+    sky.addColorStop(1, '#448797')
+    layer.fillStyle = sky
+    layer.fillRect(0, 0, width, height)
+  }
+  if (platforms) {
+    // Continue the mountains into the letterbox but delineate the playable area.
+    layer.fillStyle = '#0e293dcc'
+    layer.beginPath()
+    layer.rect(0, 0, width, height)
+    layer.rect(offsetX, offsetY, metrics.width, metrics.height)
+    layer.fill('evenodd')
+    layer.translate(offsetX, offsetY)
+    layer.scale(scale, scale)
+    for (const p of platforms) {
+      if (p.h > p.w) drawPillar(layer, p)
+    }
+    for (const p of platforms) {
+      if (p.h <= p.w) drawRoof(layer, p.x, p.y, p.w, p.h, p.one_way)
+    }
+  } else {
+    layer.translate(offsetX, offsetY)
+    layer.scale(scale, scale)
+    drawRoof(layer, -offsetX / scale, 706, 570 + offsetX / scale, 68, true)
+    drawRoof(layer, 1050, 648, 550 + offsetX / scale, 68, true)
+    drawLantern(layer, 122, -offsetY / scale, 2.7)
+    drawLantern(layer, 1490, -offsetY / scale, 2)
+  }
+  layer.restore()
+  layers.set(canvas, { width, height, ready, metrics, platforms })
 }
 
 function drawPillar(ctx: CanvasRenderingContext2D, p: BattlePlatform): void {

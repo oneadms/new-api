@@ -42,7 +42,7 @@ const CAP_IMAGE_HEIGHT = 62
 const CAP_IMAGE_RATIO = CAP_IMAGE_HEIGHT / CAP_IMAGE_WIDTH
 const CAP_STACK_GAP = 12
 const MAX_RENDERED_STACK_CAPS = 24
-const HEAVY_BULLET_COUNT = 40
+const HEAVY_BULLET_COUNT = 12
 const HEAVY_STACK_CAP_COUNT = 80
 
 let capImage: HTMLImageElement | null = null
@@ -98,19 +98,21 @@ export function screenToWorld(
 
 export function drawBattleCanvas(
   canvas: HTMLCanvasElement,
+  arena: HTMLCanvasElement,
   snapshot: BattleSnapshot | null,
   invalidLabel: string,
-  reducedMotion = false
+  reducedMotion = false,
+  localThrow = false
 ): void {
-  resizeCanvas(canvas)
   const ctx = canvas.getContext('2d')
   if (!ctx) return
 
   const metrics = getCanvasMetrics(canvas, snapshot)
   const renderNow = performance.now()
-  drawArena(ctx, metrics, snapshot?.platforms)
-  if (!reducedMotion) drawPetals(ctx, renderNow)
+  drawArena(arena, metrics, snapshot?.platforms)
+  ctx.clearRect(0, 0, canvas.width, canvas.height)
   if (!snapshot) {
+    if (!reducedMotion) drawPetals(ctx, renderNow)
     drawLobby(ctx, metrics, reducedMotion ? 0 : renderNow)
     return
   }
@@ -128,6 +130,7 @@ export function drawBattleCanvas(
   )
   const heavyScene =
     bullets.length > HEAVY_BULLET_COUNT || stackCapCount > HEAVY_STACK_CAP_COUNT
+  if (!heavyScene && !reducedMotion) drawPetals(ctx, renderNow)
   const invalidTargetIds = new Set(
     snapshot.events
       .filter(
@@ -142,14 +145,21 @@ export function drawBattleCanvas(
   powerups.forEach((powerup) =>
     drawPowerup(ctx, powerup, metrics, renderNow, heavyScene)
   )
-  bullets.forEach((bullet) =>
+  // The local throwing gesture starts on keydown; only the server creates caps.
+  const throwingPlayerIds = new Set<number>()
+  if (
+    localThrow &&
+    snapshot.match_phase !== 'waiting' &&
+    snapshot.match_phase !== 'ended'
+  ) {
+    throwingPlayerIds.add(snapshot.me)
+  }
+  for (const bullet of bullets) {
     drawFlyingCap(ctx, bullet, metrics, renderNow, heavyScene)
-  )
-
-  // Release the throwing pose once the cap is past the rising part of its arc.
-  const throwingPlayerIds = new Set(
-    bullets.filter((bullet) => bullet.vy < 0).map((bullet) => bullet.owner_id)
-  )
+    if (bullet.owner_id !== snapshot.me && bullet.vy < 0) {
+      throwingPlayerIds.add(bullet.owner_id)
+    }
+  }
   players.forEach((player) => {
     drawPlayer(
       ctx,

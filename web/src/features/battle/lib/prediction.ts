@@ -26,6 +26,8 @@ import type {
 
 export type BattleSnapshotFrame = {
   at: number
+  tickMs?: number
+  leadMs?: number
   snapshot: BattleSnapshot
 }
 
@@ -35,7 +37,9 @@ export type BattleInputFrame = {
   sentAt: number
 }
 
-const maxPredictionMs = 110
+const maxPredictionMs = 160
+const maxInputLeadMs = 250
+const defaultTickMs = 1000 / 30
 const maxInputHistoryMs = 2000
 const maxInputHistoryItems = 120
 const correctionSnapDistance = 360
@@ -72,29 +76,68 @@ export function trimBattleInputHistory(
   return recent.slice(-maxInputHistoryItems)
 }
 
+// Map the server tick clock to performance.now(). A burst of packets should
+// keep its original tick spacing instead of playing several steps at once.
+export function nextBattleFrame(
+  previous: BattleSnapshotFrame | null,
+  snapshot: BattleSnapshot,
+  arrivedAt: number,
+  inputs: BattleInputFrame[]
+): BattleSnapshotFrame {
+  const elapsed = previous
+    ? snapshot.server_time - previous.snapshot.server_time
+    : 0
+  const continuous =
+    previous &&
+    elapsed > 0 &&
+    elapsed <= maxPredictionMs &&
+    previous.snapshot.match_phase === snapshot.match_phase
+  const tickMs = continuous ? clamp(elapsed, 1000 / 60, 100) : defaultTickMs
+  // Recover gradually if the baseline network delay rises permanently.
+  const at = continuous
+    ? clamp(previous.at + elapsed + 0.5, arrivedAt - maxPredictionMs, arrivedAt)
+    : arrivedAt
+  let leadMs = continuous ? previous.leadMs : undefined
+  if (snapshot.ack_seq > (previous?.snapshot.ack_seq ?? 0)) {
+    const ack = inputs.find((entry) => entry.seq === snapshot.ack_seq)
+    if (ack) {
+      // The first packet acknowledging a command already includes one physics step.
+      const sample = clamp(at - ack.sentAt - tickMs, 0, maxInputLeadMs)
+      leadMs = leadMs === undefined ? sample : lerp(leadMs, sample, 0.2)
+    }
+  }
+  return { at, tickMs, leadMs, snapshot }
+}
+
 export function interpolateBattleSnapshot(
   frames: BattleSnapshotFrame[],
-  renderAt: number
+  now: number
 ): BattleSnapshot | null {
-  if (frames.length === 0) return null
-  if (frames.length === 1 || renderAt <= frames[0].at) {
-    return frames[0].snapshot
-  }
-
-  let previous = frames[0]
-  for (let index = 1; index < frames.length; index += 1) {
-    const next = frames[index]
-    if (next.at < renderAt) {
-      previous = next
-      continue
+  const latest = frames.at(-1)
+  if (!latest) return null
+  // Keep one tick and a render frame of headroom for remote players and caps.
+  const delay = (latest.tickMs ?? defaultTickMs) + 16
+  const renderAt = latest.snapshot.server_time + (now - latest.at) - delay
+  if (renderAt >= latest.snapshot.server_time) return latest.snapshot
+  for (let index = frames.length - 2; index >= 0; index--) {
+    const previous = frames[index].snapshot
+    if (previous.server_time > renderAt) continue
+    const next = frames[index + 1].snapshot
+    const span = next.server_time - previous.server_time
+    if (
+      span <= 0 ||
+      span > maxPredictionMs ||
+      previous.match_phase !== next.match_phase
+    ) {
+      return next
     }
-
-    const span = next.at - previous.at
-    const progress = span > 0 ? clamp((renderAt - previous.at) / span, 0, 1) : 1
-    return interpolateSnapshot(previous.snapshot, next.snapshot, progress)
+    return interpolateSnapshot(
+      previous,
+      next,
+      (renderAt - previous.server_time) / span
+    )
   }
-
-  return frames.at(-1)?.snapshot ?? null
+  return frames[0].snapshot
 }
 
 export function predictLocalPlayer(
@@ -104,54 +147,61 @@ export function predictLocalPlayer(
   now: number,
   playerSpeed: number
 ): BattlePlayer | null {
-  const snapshot = frame?.snapshot
-  if (!snapshot || playerSpeed <= 0) return null
+  if (!frame || playerSpeed <= 0) return null
+  const snapshot = frame.snapshot
 
   const authoritative = snapshot.players.find(
     (player) => player.user_id === snapshot.me
   )
   if (!authoritative || !authoritative.alive) return authoritative ?? null
 
+  if (snapshot.match_phase === 'waiting' || snapshot.match_phase === 'ended') {
+    return authoritative
+  }
   const predicted = { ...authoritative }
   const cappedNow = Math.min(now, frame.at + maxPredictionMs)
-  let cursor = frame.at
-  let activeInput =
-    findInputAtOrBeforeSeq(inputHistory, snapshot.ack_seq) ??
-    cloneBattleInput(currentInput)
-  const entries = inputHistory
-    .filter(
-      (entry) => entry.seq > snapshot.ack_seq && entry.sentAt <= cappedNow
-    )
-    .sort((a, b) => a.seq - b.seq)
-
-  for (const entry of entries) {
-    if (entry.sentAt <= cursor) {
-      activeInput = entry.input
-      continue
-    }
-    movePlayer(
-      predicted,
-      activeInput,
-      (entry.sentAt - cursor) / 1000,
-      playerSpeed,
-      snapshot.map_width,
-      snapshot.map_height,
-      snapshot.platforms
-    )
-    activeInput = entry.input
-    cursor = entry.sentAt
+  const tickMs = Math.max(1, frame.tickMs ?? defaultTickMs)
+  // Inputs are appended in sequence order. Replay even the ones sent before
+  // receipt of this packet: until ack_seq catches up they are not in its pose.
+  let index = 0
+  while (
+    index < inputHistory.length &&
+    inputHistory[index].seq <= snapshot.ack_seq
+  ) {
+    index++
   }
-
-  if (cappedNow > cursor) {
+  const pending = inputHistory[index]
+  let cursor = Math.max(
+    frame.at - maxInputLeadMs,
+    Math.min(frame.at - (frame.leadMs ?? 0), pending?.sentAt ?? frame.at)
+  )
+  let active = inputHistory[index - 1]?.input ?? currentInput
+  let jumpHeld = index > 0 && (active.jump || active.up)
+  if (!index && pending) cursor = Math.max(cursor, pending.sentAt)
+  while (cursor < cappedNow) {
+    while (
+      index < inputHistory.length &&
+      inputHistory[index].sentAt <= cursor
+    ) {
+      active = inputHistory[index++].input
+    }
+    const end = Math.min(
+      cursor + tickMs,
+      cappedNow,
+      inputHistory[index]?.sentAt ?? Infinity
+    )
     movePlayer(
       predicted,
-      activeInput,
-      (cappedNow - cursor) / 1000,
+      active,
+      !jumpHeld && (active.jump || active.up),
+      (end - cursor) / 1000,
       playerSpeed,
       snapshot.map_width,
       snapshot.map_height,
       snapshot.platforms
     )
+    jumpHeld = active.jump || active.up
+    cursor = end
   }
 
   return predicted
@@ -184,14 +234,22 @@ export function smoothLocalPlayer(
     return target
   }
 
-  const distance = Math.hypot(target.x - previous.x, target.y - previous.y)
-  if (distance > correctionSnapDistance) return target
+  const dx = target.x - previous.x
+  const dy = target.y - previous.y
+  if (dtMs >= maxPredictionMs || Math.hypot(dx, dy) > correctionSnapDistance) {
+    return target
+  }
 
-  const progress = clamp(1 - Math.exp(-dtMs / correctionSmoothingMs), 0.12, 0.5)
+  // Follow ordinary motion immediately; ease only the extra displacement
+  // from network corrections, not the player's own movement every frame.
+  const dt = Math.max(dtMs, 0) / 1000
+  const travelX = Math.abs(target.vx) * dt
+  const travelY = Math.max(Math.abs(previous.vy), Math.abs(target.vy)) * dt
+  const residual = Math.exp(-Math.max(dtMs, 0) / correctionSmoothingMs)
   return {
     ...target,
-    x: lerp(previous.x, target.x, progress),
-    y: lerp(previous.y, target.y, progress),
+    x: target.x - (dx - clamp(dx, -travelX, travelX)) * residual,
+    y: target.y - (dy - clamp(dy, -travelY, travelY)) * residual,
   }
 }
 
@@ -246,21 +304,10 @@ function interpolateBullets(
   })
 }
 
-function findInputAtOrBeforeSeq(
-  history: BattleInputFrame[],
-  seq: number
-): BattleInput | null {
-  let found: BattleInputFrame | null = null
-  for (const entry of history) {
-    if (entry.seq > seq) continue
-    if (!found || entry.seq > found.seq) found = entry
-  }
-  return found ? cloneBattleInput(found.input) : null
-}
-
 function movePlayer(
   player: BattlePlayer,
   input: BattleInput,
+  jumpPressed: boolean,
   dt: number,
   playerSpeed: number,
   mapWidth: number,
@@ -280,7 +327,7 @@ function movePlayer(
   )
   resolveHorizontal(player, platforms, mapWidth)
 
-  if (input.jump && player.on_ground) {
+  if (jumpPressed && player.on_ground) {
     player.vy = jumpVelocity
     player.on_ground = false
   }
@@ -310,7 +357,13 @@ function resolveHorizontal(
 ): void {
   if (player.vx === 0) return
   for (const platform of platforms) {
-    if (platform.one_way) continue
+    if (
+      platform.one_way ||
+      platform.id === 'left-wall' ||
+      platform.id === 'right-wall'
+    ) {
+      continue
+    }
     if (
       !rectsOverlap(
         playerLeft(player),
