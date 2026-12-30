@@ -26,6 +26,7 @@ import {
   grantGroupPasses,
   saveRechargeRewardSettings,
 } from './api'
+import type { RechargeLotteryDraw } from './types'
 
 export const rechargeRewardKeys = {
   self: ['recharge-rewards', 'self'] as const,
@@ -51,13 +52,17 @@ export function useActivateGroupPass() {
   })
 }
 
-export function useDrawRechargeLottery() {
+export function useDrawRechargeLottery(
+  reveal: (draw: RechargeLotteryDraw) => Promise<void>
+) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: drawRechargeLottery,
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: rechargeRewardKeys.self })
+    onSuccess: async ({ draw }) => {
+      // Keep the draw locked until the wheel stops and the remaining chances refresh.
+      await reveal(draw)
       void queryClient.invalidateQueries({ queryKey: ['status'] })
+      await queryClient.invalidateQueries({ queryKey: rechargeRewardKeys.self })
     },
   })
 }
