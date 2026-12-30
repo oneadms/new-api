@@ -17,8 +17,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { api } from '@/lib/api'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
-import type { BattleStatus } from './types'
+import type { BattleRoom, BattleStatus } from './types'
 
 export async function getBattleStatus(): Promise<BattleStatus> {
   const res = await api.get<{
@@ -26,5 +27,14 @@ export async function getBattleStatus(): Promise<BattleStatus> {
     message: string
     data: BattleStatus
   }>('/api/battle/status')
-  return res.data.data
+  return requireServerSuccess(res.data).data
+}
+
+export async function getBattleRooms(): Promise<BattleRoom[]> {
+  const res = await api.get<{
+    success: boolean
+    message: string
+    data: BattleRoom[]
+  }>('/api/battle/rooms')
+  return requireServerSuccess(res.data).data
 }

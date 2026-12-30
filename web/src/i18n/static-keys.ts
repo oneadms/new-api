@@ -21,6 +21,8 @@ For commercial licensing, please contact support@quantumnous.com
 export const STATIC_I18N_KEYS = [
   'preset.xianxia',
   'Wallet_navigation',
+  'Room is no longer available',
+  'You are already in a room',
   'The adjusted price is outside the supported range.',
   'This expression cannot be adjusted automatically. Keep the source price or edit it manually.',
   'Task usage metadata is unavailable. Pricing details cannot be displayed.',

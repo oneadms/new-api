@@ -417,10 +417,8 @@ export type OperationsSettings = {
   'sse_trace_setting.retention_hours': number
   'sse_trace_setting.storage_path': string
   'battle_setting.enabled': boolean
-  'battle_setting.hide_room_input': boolean
   'battle_setting.min_drop_quota': number
   'battle_setting.max_drop_quota': number
-  'battle_setting.max_round_loss_quota': number
   'battle_setting.max_round_gain_quota': number
   'battle_setting.max_daily_loss_quota': number
   'battle_setting.max_daily_gain_quota': number
@@ -434,7 +432,6 @@ export type OperationsSettings = {
   'battle_setting.fire_cooldown_ms': number
   'battle_setting.respawn_seconds': number
   'battle_setting.drop_expire_seconds': number
-  'battle_setting.match_mode_enabled': boolean
   'battle_setting.match_entry_quota': number
   'battle_setting.match_min_players': number
   'battle_setting.match_duration_seconds': number

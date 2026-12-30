@@ -21,6 +21,7 @@ import type { TFunction } from 'i18next'
 import {
   CircleHelp,
   Gamepad2,
+  Plus,
   LogOut,
   RefreshCw,
   Wifi,
@@ -30,6 +31,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { CopyButton } from '@/components/copy-button'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -46,9 +48,9 @@ import {
   EmptyHeader,
   EmptyTitle,
 } from '@/components/ui/empty'
-import { Input } from '@/components/ui/input'
 import { Kbd, KbdGroup } from '@/components/ui/kbd'
-import { formatQuota } from '@/lib/format'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber, formatQuota } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -75,7 +77,9 @@ import type {
   BattleServerMessage,
   BattleSnapshot,
   BattleStatus,
+  RoomAction,
 } from './types'
+import { WaitingRooms } from './waiting-rooms'
 
 type ConnectionState = 'idle' | 'connecting' | 'connected' | 'closed'
 type RuleControl = {
@@ -83,7 +87,6 @@ type RuleControl = {
   label: string
 }
 
-const defaultRoomId = 'lobby'
 const battleJoinBalanceMessage = 'Balance must be positive to join'
 const battleJoinDepositMessage =
   'Balance must cover the match deposit to join. Recharge to enter this match.'
@@ -250,7 +253,7 @@ function normalizeEvent(value: unknown): BattleEvent | null {
 function normalizeSnapshot(value: Record<string, unknown>): BattleSnapshot {
   return {
     type: 'snapshot',
-    room_id: stringValue(value.room_id, 'lobby') || 'lobby',
+    room_id: stringValue(value.room_id),
     me: finiteNumber(value.me, 0),
     ack_seq: finiteNumber(value.ack_seq, 0),
     server_time: finiteNumber(value.server_time, Date.now()),
@@ -260,6 +263,9 @@ function normalizeSnapshot(value: Record<string, unknown>): BattleSnapshot {
     match_phase: stringValue(value.match_phase) || undefined,
     match_starts_at: optionalPositiveNumber(value.match_starts_at),
     match_ends_at: optionalPositiveNumber(value.match_ends_at),
+    match_entry_quota: optionalPositiveNumber(value.match_entry_quota),
+    cap_quota:
+      value.cap_quota === undefined ? undefined : finiteNumber(value.cap_quota),
     match_min_players: optionalPositiveNumber(value.match_min_players),
     players: normalizeArray(value.players, normalizePlayer),
     bullets: normalizeArray(value.bullets, normalizeBullet),
@@ -293,7 +299,8 @@ function parseBattleServerMessage(data: string): BattleServerMessage | null {
 }
 
 export function Battle() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const arenaRef = useRef<HTMLCanvasElement | null>(null)
   const throwUntilRef = useRef(0)
@@ -428,7 +435,12 @@ export function Battle() {
 
   const disconnect = useCallback(() => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: 'leave', force_quit: true }))
+      wsRef.current.send(
+        JSON.stringify({
+          type: 'leave',
+          force_quit: snapshotRef.current?.match_phase === 'running',
+        })
+      )
     }
     wsRef.current?.close()
     wsRef.current = null
@@ -446,97 +458,108 @@ export function Battle() {
     setConnectionState('closed')
   }, [clearHudUpdateTimer])
 
-  const requestDisconnect = useCallback(() => {
+  const refetchStatus = battleStatus.refetch
+  useEffect(() => {
+    if (connectionState === 'closed') {
+      clearHudUpdateTimer()
+      snapshotRef.current = null
+      setSnapshot(null)
+      setRoomId('')
+      void refetchStatus()
+    }
+  }, [connectionState, clearHudUpdateTimer, refetchStatus])
+
+  const requestDisconnect = () => {
+    const phase = snapshotRef.current?.match_phase
+    if (phase === 'waiting' || phase === 'ended') {
+      disconnect()
+      return
+    }
     setLeaveConfirmOpen(true)
-  }, [])
+  }
 
-  const connect = useCallback(() => {
-    const statusData = battleStatus.data
-    if (!statusData?.enabled) return
-    const joinMessage = battleJoinBlockMessage(statusData)
-    if (joinMessage) {
-      setLastError(joinMessage)
-      toast.error(t(joinMessage))
-      return
-    }
-    wsRef.current?.close()
-
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const normalizedRoom = statusData.hide_room_input
-      ? defaultRoomId
-      : roomId.trim() || defaultRoomId
-    const accessToken = useAuthStore.getState().auth.accessToken
-    if (!accessToken) {
-      setLastError(t('Not logged in'))
-      toast.error(t('Not logged in'))
-      return
-    }
-    const ws = new WebSocket(
-      `${protocol}//${window.location.host}/api/battle/ws?room=${encodeURIComponent(
-        normalizedRoom
-      )}`,
-      ['new-api-battle', `new-api-bearer.${accessToken}`]
-    )
-
-    wsRef.current = ws
-    inputRef.current = createEmptyInput()
-    inputSeqRef.current = 0
-    lastInputSentAtRef.current = 0
-    lastInputSentRef.current = null
-    inputHistoryRef.current = []
-    throwUntilRef.current = 0
-    snapshotRef.current = null
-    snapshotFrameRef.current = null
-    snapshotBufferRef.current = []
-    predictedPlayerRef.current = null
-    renderAtRef.current = null
-    eventToastSeenRef.current.clear()
-    setSnapshot(null)
-    clearHudUpdateTimer()
-    hudUpdateAtRef.current = 0
-    setLastError(null)
-    setConnectionState('connecting')
-
-    ws.onopen = () => {
-      setConnectionState('connected')
-    }
-
-    ws.onmessage = (event: MessageEvent<string>) => {
-      const message = parseBattleServerMessage(event.data)
-      if (!message) {
-        setLastError('Connection failed')
+  const connect = useCallback(
+    (request: RoomAction) => {
+      const statusData = battleStatus.data
+      if (!statusData?.enabled || wsRef.current) return
+      const joinMessage = battleJoinBlockMessage(statusData)
+      if (joinMessage) {
+        setLastError(joinMessage)
+        toast.error(t(joinMessage))
         return
       }
-      if (message.type === 'snapshot') {
-        publishSnapshot(message)
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+      const query = new URLSearchParams(request)
+      const accessToken = useAuthStore.getState().auth.accessToken
+      if (!accessToken) {
+        setLastError(t('Not logged in'))
+        toast.error(t('Not logged in'))
         return
       }
-      if (message.type === 'joined') {
-        setConnectionState('connected')
-        return
-      }
-      if (message.type === 'error') {
-        const nextError = message.message || 'Connection failed'
-        setLastError(nextError)
-        toast.error(t(nextError))
-      }
-    }
-
-    ws.onerror = () => {
-      setLastError('Connection failed')
-      toast.error(t('Connection failed'))
-    }
-
-    ws.onclose = () => {
-      setConnectionState((current) =>
-        current === 'connected' || current === 'connecting' ? 'closed' : current
+      const ws = new WebSocket(
+        `${protocol}//${window.location.host}/api/battle/ws?${query}`,
+        ['new-api-battle', `new-api-bearer.${accessToken}`]
       )
-    }
-  }, [battleStatus.data, clearHudUpdateTimer, publishSnapshot, roomId, t])
+
+      wsRef.current = ws
+      inputRef.current = createEmptyInput()
+      inputSeqRef.current = 0
+      lastInputSentAtRef.current = 0
+      lastInputSentRef.current = null
+      inputHistoryRef.current = []
+      throwUntilRef.current = 0
+      snapshotRef.current = null
+      snapshotFrameRef.current = null
+      snapshotBufferRef.current = []
+      predictedPlayerRef.current = null
+      renderAtRef.current = null
+      eventToastSeenRef.current.clear()
+      setSnapshot(null)
+      clearHudUpdateTimer()
+      hudUpdateAtRef.current = 0
+      setLastError(null)
+      setConnectionState('connecting')
+
+      ws.addEventListener('message', (event: MessageEvent<string>) => {
+        if (wsRef.current !== ws) return
+        const message = parseBattleServerMessage(event.data)
+        if (!message) {
+          setLastError('Connection failed')
+          return
+        }
+        if (message.type === 'snapshot') {
+          publishSnapshot(message)
+          return
+        }
+        if (message.type === 'joined') {
+          setRoomId(message.room_id ?? '')
+          setConnectionState('connected')
+          return
+        }
+        if (message.type === 'error') {
+          const nextError = message.message || 'Connection failed'
+          setLastError(nextError)
+          toast.error(t(nextError))
+        }
+      })
+      ws.addEventListener('error', () => {
+        if (wsRef.current !== ws) return
+        setLastError('Connection failed')
+        toast.error(t('Connection failed'))
+      })
+      ws.addEventListener('close', () => {
+        if (wsRef.current !== ws) return
+        wsRef.current = null
+        setConnectionState('closed')
+      })
+    },
+    [battleStatus.data, clearHudUpdateTimer, publishSnapshot, t]
+  )
 
   useEffect(() => {
     return () => {
       wsRef.current?.close()
+      wsRef.current = null
       inputRef.current = createEmptyInput()
       lastInputSentAtRef.current = 0
       lastInputSentRef.current = null
@@ -703,16 +726,18 @@ export function Battle() {
   const status = battleStatus.data
   const events = snapshot?.events ?? []
   const connected = connectionState === 'connected'
-  const hideRoomInput = Boolean(status?.hide_room_input)
   const joinBlockMessage = status ? battleJoinBlockMessage(status) : undefined
-  const canAffordJoin = !joinBlockMessage
   const joinBlockReason = joinBlockMessage ? t(joinBlockMessage) : undefined
   const joinDisabled =
     connectionState === 'connecting' ||
-    (!connected &&
-      (battleStatus.isLoading || !status?.enabled || !canAffordJoin))
-  const capQuotaText = formatQuota(status?.cap_quota ?? 0)
-  const matchDepositText = formatQuota(status?.match_entry_quota ?? 0)
+    !status?.enabled ||
+    Boolean(joinBlockMessage)
+  const capQuotaText = formatQuota(
+    snapshot?.cap_quota ?? status?.cap_quota ?? 0
+  )
+  const matchDepositText = formatQuota(
+    snapshot?.match_entry_quota ?? status?.match_entry_quota ?? 0
+  )
   const capStormSeconds = Math.max(
     0,
     Math.ceil(
@@ -723,8 +748,7 @@ export function Battle() {
     capStormSeconds > 0
       ? t('Cap Storm {{seconds}}s', { seconds: capStormSeconds })
       : t('No power-up')
-  const matchPhase =
-    snapshot?.match_phase ?? (status?.match_mode_enabled ? 'waiting' : 'free')
+  const matchPhase = snapshot?.match_phase ?? 'waiting'
   const matchLabel = matchStatusText(
     matchPhase,
     snapshot,
@@ -759,7 +783,7 @@ export function Battle() {
         : t(
             'Hits only count when both players have enough balance coverage; otherwise the hit is marked Invalid and the cap does not stack.'
           ),
-      ...(status?.match_mode_enabled && (status.match_entry_quota ?? 0) > 0
+      ...((status?.match_entry_quota ?? 0) > 0
         ? [
             t(
               'In match mode, every player uses the same {{quota}} match deposit as the in-match loss cap.',
@@ -780,7 +804,6 @@ export function Battle() {
       matchDepositText,
       status?.allow_negative_balance,
       status?.match_entry_quota,
-      status?.match_mode_enabled,
       t,
     ]
   )
@@ -832,19 +855,11 @@ export function Battle() {
             )}
             <span role='status'>{connectionLabel}</span>
           </div>
-          {hideRoomInput ? (
-            <div className='border-input bg-muted/40 flex h-9 items-center rounded-md border px-3 text-sm font-medium whitespace-nowrap'>
-              {t('Lobby')}
+          {connected && roomId && (
+            <div className='flex items-center gap-1 text-sm'>
+              {t('Room')} <strong className='font-mono'>{roomId}</strong>
+              <CopyButton value={roomId} />
             </div>
-          ) : (
-            <Input
-              value={roomId}
-              onChange={(event) => setRoomId(event.target.value)}
-              disabled={connected || connectionState === 'connecting'}
-              placeholder={t('Lobby')}
-              className='h-9 w-32 grow sm:w-44 sm:grow-0'
-              aria-label={t('Room')}
-            />
           )}
           <Button
             type='button'
@@ -858,7 +873,7 @@ export function Battle() {
           {connected && (
             <Button onClick={requestDisconnect} variant='outline'>
               <LogOut data-icon='inline-start' />
-              {t('Leave')}
+              {matchPhase === 'ended' ? t('Back to lobby') : t('Leave')}
             </Button>
           )}
           <Button
@@ -874,7 +889,7 @@ export function Battle() {
         </div>
       </div>
 
-      <div className='grid flex-none gap-4 @4xl/battle:min-h-[480px] @4xl/battle:flex-1 @4xl/battle:grid-cols-[minmax(0,1fr)_17rem] @4xl/battle:grid-rows-[minmax(0,1fr)]'>
+      <div className='grid flex-none gap-4 @4xl/battle:min-h-[560px] @4xl/battle:flex-1 @4xl/battle:grid-cols-[minmax(0,1fr)_17rem] @4xl/battle:grid-rows-[minmax(0,1fr)]'>
         <div className='@container flex min-w-0 flex-col overflow-hidden rounded-2xl bg-[#102d38] text-white shadow-sm'>
           <div className='relative aspect-video w-full @4xl/battle:aspect-auto @4xl/battle:min-h-44 @4xl/battle:flex-1'>
             <canvas
@@ -889,15 +904,43 @@ export function Battle() {
               className='absolute inset-0 size-full'
             />
           </div>
-          {!connected && (
-            <Empty className='flex-none items-start rounded-none p-4 text-left @lg:flex-row @lg:items-center @lg:justify-between @lg:px-6'>
-              <EmptyHeader className='max-w-none items-start gap-1'>
-                <EmptyTitle className='text-lg font-bold text-white @xl:text-xl'>
-                  {t('Ready to stack green caps?')}
+          {connected ? (
+            <div className='flex flex-wrap items-center justify-between gap-2 px-5 py-3 text-sm'>
+              <strong className='text-base text-emerald-200'>
+                {matchLabel}
+              </strong>
+              <span>
+                {t('Match deposit')}: {matchDepositText}
+              </span>
+            </div>
+          ) : (
+            <Empty className='flex-none items-start rounded-none p-4 text-left @lg:px-6'>
+              <EmptyHeader className='w-full max-w-none items-start gap-2'>
+                <EmptyTitle className='text-xl font-bold text-white'>
+                  {t('Game lobby')}
                 </EmptyTitle>
-                <EmptyDescription className='text-teal-50/80'>
-                  {t('Read the rules, then join the room when you are ready.')}
+                <EmptyDescription className='flex flex-wrap gap-x-5 gap-y-1 text-teal-50/90'>
+                  <span>
+                    {t('Minimum balance')}:{' '}
+                    <strong className='text-emerald-200'>
+                      {status ? matchDepositText : '—'}
+                    </strong>
+                  </span>
+                  <span>
+                    {t('Match start players')}:{' '}
+                    {formatNumber(status?.match_min_players, locale)}
+                  </span>
+                  <span>
+                    {t('Match duration')}:{' '}
+                    {formatNumber(status?.match_duration_seconds, locale)}{' '}
+                    {t('seconds')}
+                  </span>
                 </EmptyDescription>
+                <p className='text-xs leading-relaxed text-teal-50/80'>
+                  {t(
+                    'Your minimum balance is the loss limit for this match. No entry fee is charged.'
+                  )}
+                </p>
                 {joinBlockReason && (
                   <p
                     role='alert'
@@ -906,29 +949,47 @@ export function Battle() {
                     {joinBlockReason}
                   </p>
                 )}
+                {!joinBlockReason && lastError && (
+                  <p role='alert' className='text-sm text-amber-200'>
+                    {t(lastError)}
+                  </p>
+                )}
               </EmptyHeader>
-              <Button
-                type='button'
-                onClick={connect}
-                disabled={joinDisabled}
-                className='h-11 w-full bg-emerald-300 text-base font-bold text-emerald-950 shadow-[0_3px_0_#168464] hover:bg-emerald-200 @lg:w-auto @lg:min-w-32'
-              >
-                <Gamepad2 data-icon='inline-start' className='size-5' />
-                {t('Join')}
-              </Button>
+              <div className='flex w-full flex-wrap gap-3'>
+                <Button
+                  type='button'
+                  disabled={joinDisabled}
+                  onClick={() => connect({ action: 'quick' })}
+                  className='h-11 grow bg-emerald-300 font-bold text-emerald-950 shadow-[0_3px_0_#168464] hover:bg-emerald-200'
+                >
+                  <Gamepad2 data-icon='inline-start' className='size-5' />
+                  {t('Quick match')}
+                </Button>
+                <Button
+                  type='button'
+                  disabled={joinDisabled}
+                  onClick={() => connect({ action: 'create' })}
+                  className='h-11 grow border-white/25 bg-white/10 text-white hover:bg-white/20'
+                >
+                  <Plus data-icon='inline-start' />
+                  {t('Create room')}
+                </Button>
+              </div>
             </Empty>
           )}
           <BattleControlList controls={ruleControls} compact />
         </div>
 
         <aside className='flex min-h-0 flex-col gap-4 @4xl/battle:overflow-y-auto @4xl/battle:pr-1'>
-          {!connected && (
-            <section className='shrink-0 rounded-xl border p-4'>
-              <h2 className='mb-3 font-medium'>{t('Game rules')}</h2>
-              <RuleNotes notes={ruleNotes.slice(0, 3)} />
-            </section>
+          {!connected && status?.enabled && (
+            <WaitingRooms
+              disabled={joinDisabled}
+              onJoin={connect}
+              minPlayers={status.match_min_players}
+              maxPlayers={status.max_players}
+            />
           )}
-          {(connected || snapshot) && (
+          {connected && (
             <section className='shrink-0 rounded-xl border p-4'>
               <h2 className='text-base font-medium'>{t('Round')}</h2>
               <div className='mt-3 grid grid-cols-2 gap-3 text-sm'>
@@ -945,16 +1006,7 @@ export function Battle() {
                   value={String(me?.cap_stack ?? 0)}
                 />
                 <Stat label={t('Power-up')} value={capStormLabel} />
-                {status?.match_mode_enabled && (
-                  <Stat label={t('Match')} value={matchLabel} />
-                )}
-                {status?.match_mode_enabled &&
-                  (status.match_entry_quota ?? 0) > 0 && (
-                    <Stat
-                      label={t('Match deposit')}
-                      value={formatQuota(status.match_entry_quota)}
-                    />
-                  )}
+
                 <Stat label={t('Movement')} value={movementLabel} />
               </div>
             </section>
@@ -963,21 +1015,8 @@ export function Battle() {
           <section className='shrink-0 rounded-xl border p-4'>
             <h2 className='text-base font-medium'>{t('Limits')}</h2>
             <div className='text-muted-foreground mt-3 space-y-2 text-sm'>
-              <LimitRow
-                label={t('Quota per cap')}
-                value={formatQuota(status?.cap_quota ?? 0)}
-              />
-              {status?.match_mode_enabled &&
-                (status.match_entry_quota ?? 0) > 0 && (
-                  <LimitRow
-                    label={t('Match deposit')}
-                    value={formatQuota(status.match_entry_quota)}
-                  />
-                )}
-              <LimitRow
-                label={t('Round loss')}
-                value={formatQuota(status?.max_round_loss ?? 0)}
-              />
+              <LimitRow label={t('Quota per cap')} value={capQuotaText} />
+              <LimitRow label={t('Round loss')} value={matchDepositText} />
               <LimitRow
                 label={t('Round win')}
                 value={formatQuota(status?.max_round_gain ?? 0)}
@@ -993,45 +1032,50 @@ export function Battle() {
             </div>
           </section>
 
-          <section className='shrink-0 rounded-xl border p-4'>
-            <h2 className='text-base font-medium'>{t('Leaderboard')}</h2>
-            <div className='mt-3 space-y-2'>
-              {leaderboard.length > 0 ? (
-                leaderboard.map((player) => (
-                  <PlayerRow
-                    key={player.user_id}
-                    player={player}
-                    active={player.user_id === snapshot?.me}
-                  />
-                ))
-              ) : (
-                <p className='text-muted-foreground text-sm'>
-                  {t('No players yet')}
-                </p>
-              )}
-            </div>
-          </section>
-
-          <section className='shrink-0 rounded-xl border p-4'>
-            <h2 className='text-base font-medium'>{t('Events')}</h2>
-            <div className='text-muted-foreground mt-3 max-h-44 space-y-2 overflow-auto text-sm'>
-              {events.length > 0 ? (
-                events
-                  .slice(-8)
-                  .reverse()
-                  .map((event) => (
-                    <div key={event.id}>
-                      {snapshot ? battleEventText(event, snapshot, t) : null}
-                    </div>
-                  ))
-              ) : (
-                <div>{t('No events yet')}</div>
-              )}
-              {lastError && (
-                <div className='text-destructive'>{t(lastError)}</div>
-              )}
-            </div>
-          </section>
+          {connected && (
+            <>
+              <section className='shrink-0 rounded-xl border p-4'>
+                <h2 className='text-base font-medium'>{t('Leaderboard')}</h2>
+                <div className='mt-3 space-y-2'>
+                  {leaderboard.length > 0 ? (
+                    leaderboard.map((player) => (
+                      <PlayerRow
+                        key={player.user_id}
+                        player={player}
+                        active={player.user_id === snapshot?.me}
+                      />
+                    ))
+                  ) : (
+                    <p className='text-muted-foreground text-sm'>
+                      {t('No players yet')}
+                    </p>
+                  )}
+                </div>
+              </section>
+              <section className='shrink-0 rounded-xl border p-4'>
+                <h2 className='text-base font-medium'>{t('Events')}</h2>
+                <div className='text-muted-foreground mt-3 max-h-44 space-y-2 overflow-auto text-sm'>
+                  {events.length > 0 ? (
+                    events
+                      .slice(-8)
+                      .reverse()
+                      .map((event) => (
+                        <div key={event.id}>
+                          {snapshot
+                            ? battleEventText(event, snapshot, t)
+                            : null}
+                        </div>
+                      ))
+                  ) : (
+                    <div>{t('No events yet')}</div>
+                  )}
+                  {lastError && (
+                    <div className='text-destructive'>{t(lastError)}</div>
+                  )}
+                </div>
+              </section>
+            </>
+          )}
         </aside>
       </div>
       <BattleRulesDialog
@@ -1232,15 +1276,11 @@ function matchStatusText(
   if (phase === 'ended') {
     return t('Match ended')
   }
-  return t('Free play')
+  return t('Waiting')
 }
 
 function battleJoinBlockMessage(status: BattleStatus): string | undefined {
-  if (
-    status.match_mode_enabled &&
-    (status.join_required_quota ?? 0) > 1 &&
-    status.quota < status.join_required_quota
-  ) {
+  if (status.quota < (status.join_required_quota ?? status.match_entry_quota)) {
     return battleJoinDepositMessage
   }
   if (status.quota <= 0) {

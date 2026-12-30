@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,13 +22,14 @@ import (
 )
 
 type battleWebSocketTestMessage struct {
-	Type      string                     `json:"type"`
-	RoomId    string                     `json:"room_id"`
-	Me        int                        `json:"me"`
-	MapWidth  int                        `json:"map_width"`
-	MapHeight int                        `json:"map_height"`
-	Players   []battlesvc.PlayerSnapshot `json:"players"`
-	Events    []battlesvc.BattleEvent    `json:"events"`
+	MatchPhase string                     `json:"match_phase"`
+	Type       string                     `json:"type"`
+	RoomId     string                     `json:"room_id"`
+	Me         int                        `json:"me"`
+	MapWidth   int                        `json:"map_width"`
+	MapHeight  int                        `json:"map_height"`
+	Players    []battlesvc.PlayerSnapshot `json:"players"`
+	Events     []battlesvc.BattleEvent    `json:"events"`
 }
 
 func readBattleWebSocketTestMessage(t *testing.T, conn *websocket.Conn, messageType string) battleWebSocketTestMessage {
@@ -119,6 +121,8 @@ func TestBattleWebSocketJoinsRoomAndAppliesServerMovement(t *testing.T) {
 	originalSetting := *setting
 	*setting = operation_setting.BattleSetting{
 		Enabled:            true,
+		MatchEntryQuota:    1000,
+		MatchMinPlayers:    3,
 		MinDropQuota:       100,
 		MaxDropQuota:       100,
 		MaxRoundLossQuota:  1000,
@@ -147,11 +151,17 @@ func TestBattleWebSocketJoinsRoomAndAppliesServerMovement(t *testing.T) {
 	t.Cleanup(func() {
 		battlesvc.DefaultManager = originalManager
 	})
-	createBattleControllerTestUser(t, 7, 1000)
-
 	router := gin.New()
-	router.Use(battleWebSocketTestAuth(7, "battle-test-user"))
-	router.GET("/api/battle/ws", BattleWebSocket)
+	var handlers sync.WaitGroup
+	for _, id := range []int{7, 8, 9, 10} {
+		createBattleControllerTestUser(t, id, 1000)
+		router.GET(fmt.Sprintf("/ws/%d", id), battleWebSocketTestAuth(id, fmt.Sprintf("player-%d", id)), func(c *gin.Context) {
+			handlers.Add(1)
+			defer handlers.Done()
+			BattleWebSocket(c)
+		})
+	}
+	router.GET("/rooms", battleWebSocketTestAuth(7, "player-7"), GetBattleRooms)
 
 	server := httptest.NewServer(router)
 	defer server.Close()
@@ -159,15 +169,47 @@ func TestBattleWebSocketJoinsRoomAndAppliesServerMovement(t *testing.T) {
 	headers := http.Header{}
 	headers.Set("Origin", server.URL)
 
-	wsUrl := "ws" + strings.TrimPrefix(server.URL, "http") + "/api/battle/ws?room=ws-test"
-	conn, _, err := websocket.DefaultDialer.Dial(wsUrl, headers)
-	require.NoError(t, err)
-	defer conn.Close()
-
+	t.Cleanup(func() {
+		handlers.Wait()
+		assert.Empty(t, battlesvc.DefaultManager.WaitingRooms())
+	})
+	dial := func(id int, query string) *websocket.Conn {
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+fmt.Sprintf("/ws/%d?", id)+query, headers)
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			_ = conn.Close()
+		})
+		return conn
+	}
+	conn := dial(7, "action=create")
 	joined := readBattleWebSocketTestMessage(t, conn, "joined")
-	assert.Equal(t, "ws-test", joined.RoomId)
-
+	require.NotEmpty(t, joined.RoomId)
+	waiting := readBattleWebSocketTestMessage(t, conn, "snapshot")
+	assert.Equal(t, "waiting", waiting.MatchPhase)
+	assert.Zero(t, battlesvc.DefaultManager.StartMatch(joined.RoomId))
+	list := httptest.NewRecorder()
+	router.ServeHTTP(list, httptest.NewRequest(http.MethodGet, "/rooms", nil))
+	var lobby struct{ Data []battlesvc.WaitingRoom }
+	require.NoError(t, common.Unmarshal(list.Body.Bytes(), &lobby))
+	assert.Equal(t, []battlesvc.WaitingRoom{{RoomId: joined.RoomId, Players: 1}}, lobby.Data)
+	duplicate := dial(7, "action=create")
+	readBattleWebSocketTestMessage(t, duplicate, "error")
+	friend := dial(8, "action=join&room="+joined.RoomId)
+	assert.Equal(t, joined.RoomId, readBattleWebSocketTestMessage(t, friend, "joined").RoomId)
+	quick := dial(9, "action=quick")
+	assert.Equal(t, joined.RoomId, readBattleWebSocketTestMessage(t, quick, "joined").RoomId)
+	assert.Empty(t, battlesvc.DefaultManager.WaitingRooms())
+	late := dial(10, "action=join&room="+joined.RoomId)
+	readBattleWebSocketTestMessage(t, late, "error")
+	next := dial(10, "action=quick")
+	assert.NotEqual(t, joined.RoomId, readBattleWebSocketTestMessage(t, next, "joined").RoomId)
 	initial := readBattleWebSocketTestMessage(t, conn, "snapshot")
+	startDeadline := time.Now().Add(2 * time.Second)
+	for initial.MatchPhase == "waiting" && time.Now().Before(startDeadline) {
+		initial = readBattleWebSocketTestMessage(t, conn, "snapshot")
+	}
+	require.Equal(t, "running", initial.MatchPhase)
+	require.Len(t, initial.Players, 3)
 	assert.Equal(t, 7, initial.Me)
 	assert.Equal(t, 800, initial.MapWidth)
 	assert.Equal(t, 600, initial.MapHeight)
@@ -255,7 +297,7 @@ func TestBattleWebSocketRejectsBalanceBelowMatchDeposit(t *testing.T) {
 	originalSetting := *setting
 	*setting = operation_setting.BattleSetting{
 		Enabled:          true,
-		MatchModeEnabled: true,
+		MatchModeEnabled: false,
 		MatchEntryQuota:  500,
 	}
 	t.Cleanup(func() {

@@ -865,3 +865,40 @@ func battleTestPlatform(t *testing.T, settings operation_setting.BattleSetting, 
 	t.Fatalf("platform %q not found", id)
 	return platform{}
 }
+
+func TestBattleWaitingRoomRejectsChangedTermsAndFailedStartDoesNotAdvancePlay(t *testing.T) {
+	settings := battleSimulationSettings()
+	settings.MatchEntryQuota = 500
+	settings.MatchMinPlayers = 2
+	room := newRoom("ABCD", NewManager())
+	room.entryQuota = settings.MatchEntryQuota
+	room.capQuota = settings.CapQuota
+	room.players[1] = &player{UserId: 1, Alive: true, X: 200, Y: 500, Input: PlayerInput{Right: true}}
+	room.players[2] = &player{UserId: 2, Alive: true}
+	stubBattleQuota(t, map[int]int{1: 1000, 2: 499})
+	now := time.Now()
+	changed := settings
+	changed.MatchEntryQuota = 1000
+	room.step(0.03, now, changed)
+	assert.Len(t, room.players, 2)
+	assert.Equal(t, matchPhaseWaiting, room.matchPhase)
+	room.step(0.03, now, settings)
+	assert.NotContains(t, room.players, 2)
+	assert.Equal(t, matchPhaseWaiting, room.matchPhase)
+	assert.Equal(t, 200.0, room.players[1].X)
+	assert.False(t, room.startMatch(now, settings, true))
+}
+
+func TestBattleLegacySettingsRequireAnEqualPositiveEntryBalance(t *testing.T) {
+	setting := operation_setting.GetBattleSetting()
+	original := *setting
+	t.Cleanup(func() { *setting = original })
+	*setting = operation_setting.BattleSetting{Enabled: true, MatchModeEnabled: false, MatchEntryQuota: 0, MaxPlayersPerRoom: 4, MatchMinPlayers: 9}
+	rules := MatchSettings()
+	assert.True(t, rules.MatchModeEnabled)
+	assert.Equal(t, 5000, rules.MatchEntryQuota)
+	assert.Equal(t, 4, rules.MatchMinPlayers)
+	setting.MatchEntryQuota = 50
+	setting.CapQuota = 100
+	assert.Equal(t, 100, MatchSettings().MatchEntryQuota)
+}

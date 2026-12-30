@@ -43,15 +43,14 @@ func GetBattleStatus(c *gin.Context) {
 		common.ApiErrorI18n(c, i18n.MsgDatabaseError)
 		return
 	}
-	setting := operation_setting.GetBattleSetting()
-	requiredQuota := battleJoinRequiredQuota(setting)
+	setting := battlesvc.MatchSettings()
 
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
 		"data": gin.H{
 			"enabled":                  setting.Enabled,
-			"hide_room_input":          setting.HideRoomInput,
+			"hide_room_input":          false,
 			"quota":                    quota,
 			"daily_lost":               usage.Lost,
 			"daily_won":                usage.Won,
@@ -67,7 +66,7 @@ func GetBattleStatus(c *gin.Context) {
 			"player_speed":             setting.PlayerSpeed,
 			"match_mode_enabled":       setting.MatchModeEnabled,
 			"match_entry_quota":        setting.MatchEntryQuota,
-			"join_required_quota":      requiredQuota,
+			"join_required_quota":      setting.MatchEntryQuota,
 			"match_min_players":        setting.MatchMinPlayers,
 			"match_duration_seconds":   setting.MatchDurationSecs,
 			"match_start_at":           setting.MatchStartAt,
@@ -107,12 +106,11 @@ func BattleWebSocket(c *gin.Context) {
 		common.ApiErrorI18n(c, i18n.MsgDatabaseError)
 		return
 	}
-	setting := operation_setting.GetBattleSetting()
-	requiredQuota := battleJoinRequiredQuota(setting)
-	if quota < requiredQuota {
+	setting := battlesvc.MatchSettings()
+	if quota < setting.MatchEntryQuota {
 		c.JSON(http.StatusPaymentRequired, gin.H{
 			"success": false,
-			"message": battleJoinInsufficientMessage(setting),
+			"message": "Balance must cover the match deposit to join",
 		})
 		return
 	}
@@ -123,21 +121,11 @@ func BattleWebSocket(c *gin.Context) {
 		return
 	}
 
-	battlesvc.DefaultManager.Join(ws, userId, username, c.Query("room"))
+	battlesvc.DefaultManager.Join(ws, userId, username, c.Query("action"), c.Query("room"))
 }
 
-func battleJoinRequiredQuota(setting *operation_setting.BattleSetting) int {
-	if setting != nil && setting.MatchModeEnabled && setting.MatchEntryQuota > 0 {
-		return setting.MatchEntryQuota
-	}
-	return 1
-}
-
-func battleJoinInsufficientMessage(setting *operation_setting.BattleSetting) string {
-	if setting != nil && setting.MatchModeEnabled && setting.MatchEntryQuota > 0 {
-		return "Balance must cover the match deposit to join"
-	}
-	return "Balance must be positive to join"
+func GetBattleRooms(c *gin.Context) {
+	common.ApiSuccess(c, battlesvc.DefaultManager.WaitingRooms())
 }
 
 func getBattleAuthenticatedUser(c *gin.Context) (int, string, bool) {

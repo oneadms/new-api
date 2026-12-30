@@ -105,9 +105,7 @@ const OPERATIONS_SECTIONS = [
       <BattleSettingsSection
         defaultValues={{
           enabled: settings['battle_setting.enabled'],
-          hideRoomInput: settings['battle_setting.hide_room_input'],
           capQuota: settings['battle_setting.cap_quota'],
-          maxRoundLossQuota: settings['battle_setting.max_round_loss_quota'],
           maxRoundGainQuota: settings['battle_setting.max_round_gain_quota'],
           maxDailyLossQuota: settings['battle_setting.max_daily_loss_quota'],
           maxDailyGainQuota: settings['battle_setting.max_daily_gain_quota'],
@@ -118,8 +116,12 @@ const OPERATIONS_SECTIONS = [
           playerSpeed: settings['battle_setting.player_speed'],
           bulletSpeed: settings['battle_setting.bullet_speed'],
           fireCooldownMs: settings['battle_setting.fire_cooldown_ms'],
-          matchModeEnabled: settings['battle_setting.match_mode_enabled'],
-          matchEntryQuota: settings['battle_setting.match_entry_quota'],
+          matchEntryQuota: Math.max(
+            settings['battle_setting.cap_quota'],
+            settings['battle_setting.match_entry_quota'] > 0
+              ? settings['battle_setting.match_entry_quota']
+              : 5000
+          ),
           matchMinPlayers: settings['battle_setting.match_min_players'],
           matchDurationSeconds:
             settings['battle_setting.match_duration_seconds'],

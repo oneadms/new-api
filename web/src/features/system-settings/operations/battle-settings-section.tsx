@@ -54,11 +54,8 @@ import { useUpdateOption } from '../hooks/use-update-option'
 const createSchema = () =>
   z.object({
     enabled: z.boolean(),
-    hideRoomInput: z.boolean(),
-    matchModeEnabled: z.boolean(),
     allowNegativeBalance: z.boolean(),
-    capQuota: z.coerce.number().int().min(0),
-    maxRoundLossQuota: z.coerce.number().int().min(0),
+    capQuota: z.coerce.number().int().min(0).max(100000000),
     maxRoundGainQuota: z.coerce.number().int().min(0),
     maxDailyLossQuota: z.coerce.number().int().min(0),
     maxDailyGainQuota: z.coerce.number().int().min(0),
@@ -67,7 +64,7 @@ const createSchema = () =>
     playerSpeed: z.coerce.number().int().min(80).max(900),
     bulletSpeed: z.coerce.number().int().min(100).max(1800),
     fireCooldownMs: z.coerce.number().int().min(80).max(2000),
-    matchEntryQuota: z.coerce.number().int().min(0),
+    matchEntryQuota: z.coerce.number().int().min(1).max(100000000),
     matchMinPlayers: z.coerce.number().int().min(2).max(32),
     matchDurationSeconds: z.coerce.number().int().min(30).max(86400),
     matchStartAt: z.coerce.number().int().min(0),
@@ -76,11 +73,7 @@ const createSchema = () =>
 type Values = z.infer<ReturnType<typeof createSchema>>
 type NumericFieldName = Exclude<
   keyof Values,
-  | 'enabled'
-  | 'hideRoomInput'
-  | 'matchModeEnabled'
-  | 'allowNegativeBalance'
-  | 'matchStartAt'
+  'enabled' | 'allowNegativeBalance' | 'matchStartAt'
 >
 
 type BattleSettingsSectionProps = {
@@ -89,11 +82,8 @@ type BattleSettingsSectionProps = {
 
 const optionKeys: Record<keyof Values, string> = {
   enabled: 'battle_setting.enabled',
-  hideRoomInput: 'battle_setting.hide_room_input',
-  matchModeEnabled: 'battle_setting.match_mode_enabled',
   allowNegativeBalance: 'battle_setting.allow_negative_balance',
   capQuota: 'battle_setting.cap_quota',
-  maxRoundLossQuota: 'battle_setting.max_round_loss_quota',
   maxRoundGainQuota: 'battle_setting.max_round_gain_quota',
   maxDailyLossQuota: 'battle_setting.max_daily_loss_quota',
   maxDailyGainQuota: 'battle_setting.max_daily_gain_quota',
@@ -149,10 +139,21 @@ export function BattleSettingsSection(props: BattleSettingsSectionProps) {
   })
 
   const enabled = form.watch('enabled')
-  const matchModeEnabled = form.watch('matchModeEnabled')
   const { isDirty, isSubmitting } = form.formState
 
   async function onSubmit(values: Values) {
+    if (values.matchMinPlayers > values.maxPlayersPerRoom) {
+      form.setError('matchMinPlayers', {
+        message: t('The start count cannot exceed the room size.'),
+      })
+      return
+    }
+    if (values.matchEntryQuota < values.capQuota) {
+      form.setError('matchEntryQuota', {
+        message: t('The minimum balance must cover at least one cap.'),
+      })
+      return
+    }
     const savedValues = savedValuesRef.current
     const updates = (Object.keys(optionKeys) as Array<keyof Values>)
       .filter((key) => values[key] !== savedValues[key])
@@ -182,19 +183,11 @@ export function BattleSettingsSection(props: BattleSettingsSectionProps) {
     min: number
     max?: number
     unit?: 'usd'
-    matchOnly?: boolean
   }> = [
     {
       name: 'capQuota',
       label: t('Quota per cap'),
       description: t('Quota transferred for each green cap on a player.'),
-      min: 0,
-      unit: 'usd',
-    },
-    {
-      name: 'maxRoundLossQuota',
-      label: t('Round loss cap'),
-      description: t('Maximum quota one player can lose in one room session.'),
       min: 0,
       unit: 'usd',
     },
@@ -256,13 +249,13 @@ export function BattleSettingsSection(props: BattleSettingsSectionProps) {
     },
     {
       name: 'matchEntryQuota',
-      label: t('Match entry deposit'),
+      label: t('Minimum balance'),
       description: t(
         'Each player must have this balance to enter a match; in-match losses are capped to this same amount.'
       ),
-      min: 0,
+      min: 1,
+      max: 100000000,
       unit: 'usd',
-      matchOnly: true,
     },
     {
       name: 'matchMinPlayers',
@@ -272,7 +265,6 @@ export function BattleSettingsSection(props: BattleSettingsSectionProps) {
       ),
       min: 2,
       max: 32,
-      matchOnly: true,
     },
     {
       name: 'matchDurationSeconds',
@@ -280,7 +272,6 @@ export function BattleSettingsSection(props: BattleSettingsSectionProps) {
       description: t('Seconds before a match ends and settles all caps.'),
       min: 30,
       max: 86400,
-      matchOnly: true,
     },
   ]
 
@@ -320,136 +311,84 @@ export function BattleSettingsSection(props: BattleSettingsSectionProps) {
           />
 
           {enabled && (
-            <>
-              <FormField
-                control={form.control}
-                name='hideRoomInput'
-                render={({ field }) => (
-                  <SettingsSwitchItem>
-                    <SettingsSwitchContent>
-                      <FormLabel>{t('Hide room input')}</FormLabel>
-                      <FormDescription>
-                        {t(
-                          'Send all players to the default lobby and hide the room selector.'
-                        )}
-                      </FormDescription>
-                    </SettingsSwitchContent>
-                    <FormControl>
-                      <Switch
-                        checked={field.value}
-                        onCheckedChange={field.onChange}
-                        disabled={updateOption.isPending || isSubmitting}
-                      />
-                    </FormControl>
-                  </SettingsSwitchItem>
-                )}
-              />
-              <FormField
-                control={form.control}
-                name='matchModeEnabled'
-                render={({ field }) => (
-                  <SettingsSwitchItem>
-                    <SettingsSwitchContent>
-                      <FormLabel>{t('Enable match mode')}</FormLabel>
-                      <FormDescription>
-                        {t(
-                          'Players wait for a scheduled or manually started match; normal match end settles all caps.'
-                        )}
-                      </FormDescription>
-                    </SettingsSwitchContent>
-                    <FormControl>
-                      <Switch
-                        checked={field.value}
-                        onCheckedChange={field.onChange}
-                        disabled={updateOption.isPending || isSubmitting}
-                      />
-                    </FormControl>
-                  </SettingsSwitchItem>
-                )}
-              />
-              <FormField
-                control={form.control}
-                name='allowNegativeBalance'
-                render={({ field }) => (
-                  <SettingsSwitchItem>
-                    <SettingsSwitchContent>
-                      <FormLabel>
-                        {t('Allow negative battle balance')}
-                      </FormLabel>
-                      <FormDescription>
-                        {t(
-                          'When disabled, cap hits require enough balance coverage and invalid hits do not stack.'
-                        )}
-                      </FormDescription>
-                    </SettingsSwitchContent>
-                    <FormControl>
-                      <Switch
-                        checked={field.value}
-                        onCheckedChange={field.onChange}
-                        disabled={updateOption.isPending || isSubmitting}
-                      />
-                    </FormControl>
-                  </SettingsSwitchItem>
-                )}
-              />
-            </>
+            <FormField
+              control={form.control}
+              name='allowNegativeBalance'
+              render={({ field }) => (
+                <SettingsSwitchItem>
+                  <SettingsSwitchContent>
+                    <FormLabel>{t('Allow negative battle balance')}</FormLabel>
+                    <FormDescription>
+                      {t(
+                        'When disabled, cap hits require enough balance coverage and invalid hits do not stack.'
+                      )}
+                    </FormDescription>
+                  </SettingsSwitchContent>
+                  <FormControl>
+                    <Switch
+                      checked={field.value}
+                      onCheckedChange={field.onChange}
+                      disabled={updateOption.isPending || isSubmitting}
+                    />
+                  </FormControl>
+                </SettingsSwitchItem>
+              )}
+            />
           )}
 
           {enabled && (
             <div className='grid gap-6 sm:grid-cols-2 xl:grid-cols-3'>
-              {numericFields
-                .filter((item) => !item.matchOnly || matchModeEnabled)
-                .map((item) => (
-                  <FormField
-                    key={item.name}
-                    control={form.control}
-                    name={item.name}
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>
-                          {item.label}
-                          {item.unit === 'usd' ? ' (USD)' : ''}
-                        </FormLabel>
-                        <FormControl>
-                          {item.unit === 'usd' ? (
-                            <Input
-                              type='number'
-                              min={quotaToUsd(item.min, quotaPerUnit)}
-                              max={
-                                item.max === undefined
-                                  ? undefined
-                                  : quotaToUsd(item.max, quotaPerUnit)
-                              }
-                              step='0.0001'
-                              name={field.name}
-                              ref={field.ref}
-                              value={quotaToUsd(field.value, quotaPerUnit)}
-                              onBlur={field.onBlur}
-                              onChange={(event) =>
-                                field.onChange(
-                                  usdToQuota(event.target.value, quotaPerUnit)
-                                )
-                              }
-                            />
-                          ) : (
-                            <Input
-                              type='number'
-                              min={item.min}
-                              max={item.max}
-                              {...field}
-                            />
-                          )}
-                        </FormControl>
-                        <FormDescription>{item.description}</FormDescription>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                ))}
+              {numericFields.map((item) => (
+                <FormField
+                  key={item.name}
+                  control={form.control}
+                  name={item.name}
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>
+                        {item.label}
+                        {item.unit === 'usd' ? ' (USD)' : ''}
+                      </FormLabel>
+                      <FormControl>
+                        {item.unit === 'usd' ? (
+                          <Input
+                            type='number'
+                            min={quotaToUsd(item.min, quotaPerUnit)}
+                            max={
+                              item.max === undefined
+                                ? undefined
+                                : quotaToUsd(item.max, quotaPerUnit)
+                            }
+                            step='any'
+                            name={field.name}
+                            ref={field.ref}
+                            value={quotaToUsd(field.value, quotaPerUnit)}
+                            onBlur={field.onBlur}
+                            onChange={(event) =>
+                              field.onChange(
+                                usdToQuota(event.target.value, quotaPerUnit)
+                              )
+                            }
+                          />
+                        ) : (
+                          <Input
+                            type='number'
+                            min={item.min}
+                            max={item.max}
+                            {...field}
+                          />
+                        )}
+                      </FormControl>
+                      <FormDescription>{item.description}</FormDescription>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              ))}
             </div>
           )}
 
-          {enabled && matchModeEnabled && (
+          {enabled && (
             <div className='grid gap-6 sm:grid-cols-2 xl:grid-cols-3'>
               <FormField
                 control={form.control}
@@ -491,7 +430,7 @@ export function BattleSettingsSection(props: BattleSettingsSectionProps) {
                 </Button>
                 <p className='text-muted-foreground text-sm'>
                   {t(
-                    'Starts every waiting battle room immediately, even if the scheduled time or player count has not been reached.'
+                    'Start waiting rooms early only if they have enough players.'
                   )}
                 </p>
               </div>

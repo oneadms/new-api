@@ -16,9 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+export type BattleRoom = { room_id: string; players: number }
+export type RoomAction =
+  | { action: 'quick' | 'create' }
+  | { action: 'join'; room: string }
+
 export type BattleStatus = {
   enabled: boolean
-  hide_room_input: boolean
   quota: number
   daily_lost: number
   daily_won: number
@@ -32,7 +36,6 @@ export type BattleStatus = {
   map_width: number
   map_height: number
   player_speed: number
-  match_mode_enabled: boolean
   match_entry_quota: number
   join_required_quota: number
   match_min_players: number
@@ -123,9 +126,11 @@ export type BattleSnapshot = {
   map_width: number
   map_height: number
   player_speed: number
-  match_phase?: 'free' | 'waiting' | 'running' | 'ended' | string
+  match_phase?: 'waiting' | 'running' | 'ended' | string
   match_starts_at?: number
   match_ends_at?: number
+  match_entry_quota?: number
+  cap_quota?: number
   match_min_players?: number
   players: BattlePlayer[]
   bullets: BattleBullet[]

@@ -42,7 +42,6 @@ const (
 	bulletKindCapStorm  = "cap_storm"
 	powerupTypeCapStorm = "cap_storm"
 
-	matchPhaseFree    = "free"
 	matchPhaseWaiting = "waiting"
 	matchPhaseRunning = "running"
 	matchPhaseEnded   = "ended"
@@ -77,28 +76,26 @@ var getBattleQuotaUsageSince = model.GetBattleQuotaUsageSince
 var transferBattleQuota = model.TransferBattleQuota
 
 type Manager struct {
-	mu    sync.Mutex
-	rooms map[string]*Room
+	mu     sync.Mutex
+	rooms  map[string]*Room
+	seated map[int]*Room
 }
 
 var DefaultManager = NewManager()
 
 func NewManager() *Manager {
 	return &Manager{
-		rooms: make(map[string]*Room),
+		rooms:  make(map[string]*Room),
+		seated: make(map[int]*Room),
 	}
 }
 
-func (m *Manager) Join(conn *websocket.Conn, userId int, username string, roomId string) {
-	roomId = normalizeRoomId(roomId)
-	for attempts := 0; attempts < 2; attempts++ {
-		room := m.getOrCreateRoom(roomId)
+func (m *Manager) Join(conn *websocket.Conn, userId int, username, action, roomId string) {
+	room, err := m.reserveSeat(userId, action, roomId, MatchSettings())
+	if err == nil {
 		client := &Client{
-			userId:   userId,
-			username: username,
-			conn:     conn,
-			send:     make(chan []byte, 16),
-			room:     room,
+			userId: userId, username: username, conn: conn, room: room,
+			send: make(chan []byte, 16), left: make(chan struct{}),
 		}
 		select {
 		case room.register <- client:
@@ -106,13 +103,11 @@ func (m *Manager) Join(conn *websocket.Conn, userId int, username string, roomId
 			client.readPump()
 			return
 		case <-room.done:
+			room.releaseSeat(userId)
+			err = errors.New("Room is no longer available")
 		}
 	}
-
-	data, _ := common.Marshal(map[string]any{
-		"type":    messageTypeError,
-		"message": "Connection failed",
-	})
+	data, _ := common.Marshal(map[string]any{"type": messageTypeError, "message": err.Error()})
 	_ = conn.WriteMessage(websocket.TextMessage, data)
 	_ = conn.Close()
 }
@@ -120,8 +115,18 @@ func (m *Manager) Join(conn *websocket.Conn, userId int, username string, roomId
 func (m *Manager) StartMatch(roomId string) int {
 	roomId = strings.TrimSpace(roomId)
 	rooms := m.matchRooms(roomId)
+	settings := MatchSettings()
+	if !settings.Enabled {
+		return 0
+	}
 	started := 0
 	for _, room := range rooms {
+		m.mu.Lock()
+		eligible := !room.locked && room.seats >= settings.MatchMinPlayers
+		m.mu.Unlock()
+		if !eligible {
+			continue
+		}
 		select {
 		case room.startMatchRequests <- struct{}{}:
 			started++
@@ -149,25 +154,6 @@ func (m *Manager) matchRooms(roomId string) []*Room {
 		rooms = append(rooms, room)
 	}
 	return rooms
-}
-
-func (m *Manager) getOrCreateRoom(roomId string) *Room {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	if room, ok := m.rooms[roomId]; ok {
-		select {
-		case <-room.done:
-			delete(m.rooms, roomId)
-		default:
-			return room
-		}
-	}
-
-	room := newRoom(roomId, m)
-	m.rooms[roomId] = room
-	go room.run()
-	return room
 }
 
 func (m *Manager) removeRoom(roomId string, room *Room) {
@@ -204,6 +190,7 @@ type Client struct {
 	username string
 	conn     *websocket.Conn
 	send     chan []byte
+	left     chan struct{}
 	room     *Room
 }
 
@@ -229,6 +216,10 @@ func (c *Client) readPump() {
 	defer func() {
 		select {
 		case c.room.unregister <- c:
+			select {
+			case <-c.left:
+			case <-c.room.done:
+			}
 		case <-c.room.done:
 		}
 		_ = c.conn.Close()
@@ -322,11 +313,17 @@ type Room struct {
 	rng                *rand.Rand
 	nextId             int64
 	nextPowerupAt      time.Time
-	idleSince          time.Time
-	matchPhase         string
-	matchStartsAt      time.Time
-	matchEndsAt        time.Time
-	done               chan struct{}
+	// seats and locked are protected by manager.mu. Other state belongs to run.
+	seats         int
+	locked        bool
+	retired       bool
+	matchSettings *operation_setting.BattleSetting
+	entryQuota    int
+	capQuota      int
+	matchPhase    string
+	matchStartsAt time.Time
+	matchEndsAt   time.Time
+	done          chan struct{}
 }
 
 type clientInput struct {
@@ -412,6 +409,8 @@ type Snapshot struct {
 	MatchPhase      string             `json:"match_phase,omitempty"`
 	MatchStartsAt   int64              `json:"match_starts_at,omitempty"`
 	MatchEndsAt     int64              `json:"match_ends_at,omitempty"`
+	MatchEntryQuota int                `json:"match_entry_quota"`
+	CapQuota        int                `json:"cap_quota"`
 	MatchMinPlayers int                `json:"match_min_players,omitempty"`
 	Players         []PlayerSnapshot   `json:"players"`
 	Bullets         []BulletSnapshot   `json:"bullets"`
@@ -478,7 +477,7 @@ func newRoom(id string, manager *Manager) *Room {
 	return &Room{
 		id:                 id,
 		manager:            manager,
-		register:           make(chan *Client, 8),
+		register:           make(chan *Client),
 		unregister:         make(chan *Client, 64),
 		startMatchRequests: make(chan struct{}, 4),
 		inputs:             make(chan clientInput, 128),
@@ -495,7 +494,7 @@ func newRoom(id string, manager *Manager) *Room {
 }
 
 func (r *Room) run() {
-	settings := normalizedSettings()
+	settings := MatchSettings()
 	ticker := time.NewTicker(time.Second / time.Duration(settings.TickRate))
 	defer func() {
 		ticker.Stop()
@@ -510,9 +509,15 @@ func (r *Room) run() {
 			r.handleRegister(client)
 		case client := <-r.unregister:
 			r.handleUnregister(client)
+			if r.matchPhase == matchPhaseRunning && len(r.clients) < 2 {
+				r.endMatch(*r.matchSettings)
+			}
+			close(client.left)
 		case <-r.startMatchRequests:
-			settings = normalizedSettings()
-			r.startMatch(time.Now(), settings, true)
+			settings = MatchSettings()
+			if settings.Enabled {
+				r.startMatch(time.Now(), settings, true)
+			}
 		case input := <-r.inputs:
 			if p := r.players[input.userId]; p != nil {
 				if input.seq > 0 {
@@ -524,90 +529,74 @@ func (r *Room) run() {
 				p.Input = input.input
 			}
 		case now := <-ticker.C:
-			settings = normalizedSettings()
+			settings = MatchSettings()
 			if !settings.Enabled {
 				r.closeAll(messageTypeError, "battle disabled")
 				return
 			}
 			dt := now.Sub(lastTick).Seconds()
 			lastTick = now
-			r.step(dt, now, settings)
-			if len(r.clients) == 0 {
-				if r.idleSince.IsZero() {
-					r.idleSince = now
-				}
-				if now.Sub(r.idleSince) > time.Duration(settings.IdleRoomTTLSeconds)*time.Second {
-					return
-				}
-			} else {
-				r.idleSince = time.Time{}
+			if r.matchSettings != nil {
+				settings = *r.matchSettings
+			} else if r.termsChanged(settings) {
+				// Never increase the stake for players already waiting in a room.
+				r.closeAll(messageTypeError, "Room is no longer available")
+				return
 			}
+			r.step(dt, now, settings)
+		}
+		if r.retired {
+			return
 		}
 	}
 }
 
 func (r *Room) handleRegister(client *Client) {
-	settings := normalizedSettings()
-	if !settings.Enabled {
-		client.sendJSON(map[string]any{"type": messageTypeError, "message": "battle disabled"})
+	settings := MatchSettings()
+	var rejection string
+	switch {
+	case !settings.Enabled:
+		rejection = "battle disabled"
+	case r.matchPhase == matchPhaseRunning || r.matchPhase == matchPhaseEnded || r.termsChanged(settings):
+		rejection = "Room is no longer available"
+	case len(r.clients) >= settings.MaxPlayersPerRoom:
+		rejection = "room full"
+	}
+	if rejection != "" {
+		client.sendJSON(map[string]any{"type": messageTypeError, "message": rejection})
 		close(client.send)
+		r.releaseSeat(client.userId)
 		return
 	}
-	if settings.MatchModeEnabled && r.matchPhase == matchPhaseEnded && len(r.clients) == 0 {
-		r.prepareMatchWaiting(settings)
-	}
-	if settings.MatchModeEnabled && r.matchPhase == matchPhaseRunning && r.players[client.userId] == nil {
-		client.sendJSON(map[string]any{"type": messageTypeError, "message": "Match already running"})
-		close(client.send)
-		_ = client.conn.Close()
-		return
-	}
-	if _, ok := r.clients[client.userId]; !ok && len(r.clients) >= settings.MaxPlayersPerRoom {
-		client.sendJSON(map[string]any{"type": messageTypeError, "message": "room full"})
-		close(client.send)
-		return
-	}
-	if old := r.clients[client.userId]; old != nil {
-		close(old.send)
-		_ = old.conn.Close()
-	}
-
 	r.clients[client.userId] = client
-	p := r.players[client.userId]
-	if p == nil {
-		p = &player{
-			UserId:     client.userId,
-			Username:   client.username,
-			Alive:      true,
-			LastAimX:   1,
-			LastAimY:   0,
-			Direction:  1,
-			RoundLoss:  r.roundLosses[client.userId],
-			RoundGain:  r.roundGains[client.userId],
-			CapSources: make(map[int]int),
-		}
-		r.placePlayer(p, settings)
-		r.players[client.userId] = p
-	} else {
-		p.Username = client.username
-		if p.CapSources == nil {
-			p.CapSources = make(map[int]int)
-		}
+	p := &player{
+		UserId:     client.userId,
+		Username:   client.username,
+		Alive:      true,
+		LastAimX:   1,
+		Direction:  1,
+		CapSources: make(map[int]int),
+		Input:      PlayerInput{AimX: 1},
 	}
-	p.Input = PlayerInput{AimX: 1, AimY: 0}
-	p.InputSeq = 0
+	r.placePlayer(p, settings)
+	r.players[client.userId] = p
 	r.updateMatchState(time.Now(), settings)
-	client.sendJSON(map[string]any{"type": messageTypeJoined, "room_id": r.id})
+	if r.clients[client.userId] == client {
+		client.sendJSON(map[string]any{"type": messageTypeJoined, "room_id": r.id})
+	}
 }
 
 func (r *Room) handleUnregister(client *Client) {
 	if current := r.clients[client.userId]; current != client {
 		return
 	}
-	settings := normalizedSettings()
+	settings := MatchSettings()
+	if r.matchSettings != nil {
+		settings = *r.matchSettings
+	}
 	if p := r.players[client.userId]; p != nil {
 		r.settlePlayerCaps(p, settings)
-		if settings.MatchModeEnabled && r.matchPhase == matchPhaseRunning {
+		if r.matchPhase == matchPhaseRunning {
 			r.addEvent(eventTypePlayerForfeit, client.userId, 0, 0)
 		}
 	}
@@ -615,17 +604,21 @@ func (r *Room) handleUnregister(client *Client) {
 	delete(r.clients, client.userId)
 	delete(r.players, client.userId)
 	delete(r.matchDeposits, client.userId)
+	r.releaseSeat(client.userId)
 	close(client.send)
 }
 
 func (r *Room) closeAll(messageType string, message string) {
-	settings := normalizedSettings()
+	settings := MatchSettings()
+	if r.matchSettings != nil {
+		settings = *r.matchSettings
+	}
 	r.settleAllPlayerCaps(settings)
 	for userId, client := range r.clients {
 		client.sendJSON(map[string]any{"type": messageType, "message": message})
 		close(client.send)
-		_ = client.conn.Close()
 		delete(r.clients, userId)
+		r.releaseSeat(userId)
 	}
 	r.players = make(map[int]*player)
 	r.bullets = make(map[string]*bullet)
@@ -1193,27 +1186,16 @@ func (r *Room) recordSettledTransfer(fromUserId int, toUserId int, amount int) {
 }
 
 func (r *Room) updateMatchState(now time.Time, settings operation_setting.BattleSetting) bool {
-	if !settings.MatchModeEnabled {
-		r.matchPhase = matchPhaseFree
-		r.matchStartsAt = time.Time{}
-		r.matchEndsAt = time.Time{}
-		return false
-	}
-
-	if r.matchPhase == "" || r.matchPhase == matchPhaseFree {
+	if r.matchPhase == "" {
 		r.prepareMatchWaiting(settings)
 	}
 	if r.matchPhase == matchPhaseEnded {
 		return true
 	}
 
-	r.matchStartsAt = matchStartTime(settings)
 	if r.matchPhase == matchPhaseWaiting {
-		if r.matchCanAutoStart(now, settings) {
-			r.startMatch(now, settings, false)
-			return false
-		}
-		return true
+		r.matchStartsAt = matchStartTime(settings)
+		return !r.startMatch(now, settings, false)
 	}
 
 	if r.matchPhase == matchPhaseRunning && !r.matchEndsAt.IsZero() && !now.Before(r.matchEndsAt) {
@@ -1229,28 +1211,30 @@ func (r *Room) prepareMatchWaiting(settings operation_setting.BattleSetting) {
 	r.matchEndsAt = time.Time{}
 }
 
-func (r *Room) matchCanAutoStart(now time.Time, settings operation_setting.BattleSetting) bool {
-	if len(r.players) < settings.MatchMinPlayers {
-		return false
-	}
-	if r.matchStartsAt.IsZero() {
-		return true
-	}
-	return !now.Before(r.matchStartsAt)
-}
-
 func (r *Room) startMatch(now time.Time, settings operation_setting.BattleSetting, force bool) bool {
-	if !settings.MatchModeEnabled || r.matchPhase == matchPhaseRunning {
+	if r.matchPhase != matchPhaseWaiting || len(r.players) < max(2, settings.MatchMinPlayers) {
 		return false
 	}
-	if !force && !r.matchCanAutoStart(now, settings) {
+	if r.termsChanged(settings) || (!force && now.Before(r.matchStartsAt)) {
 		return false
 	}
+	// Do not start while another player has reserved a slot but is not yet registered.
+	r.manager.mu.Lock()
+	if r.seats > len(r.players) {
+		r.manager.mu.Unlock()
+		return false
+	}
+	r.locked = true
+	r.manager.mu.Unlock()
+	if !r.collectMatchDeposits(settings) {
+		r.manager.mu.Lock()
+		r.locked = false
+		r.manager.mu.Unlock()
+		return false
+	}
+	r.matchSettings = &settings
 	r.roundLosses = make(map[int]int)
 	r.roundGains = make(map[int]int)
-	if !r.collectMatchDeposits(settings) {
-		return false
-	}
 	r.bullets = make(map[string]*bullet)
 	r.powerups = make(map[string]*powerup)
 	r.events = nil
@@ -1299,8 +1283,8 @@ func (r *Room) kickMatchDepositInsufficientPlayer(userId int) {
 	if client := r.clients[userId]; client != nil {
 		client.sendJSON(map[string]any{"type": messageTypeError, "message": "Match deposit insufficient"})
 		close(client.send)
-		_ = client.conn.Close()
 		delete(r.clients, userId)
+		r.releaseSeat(userId)
 	}
 	delete(r.players, userId)
 }
@@ -1519,7 +1503,7 @@ func (r *Room) canThrowEffectiveCap(userId int, settings operation_setting.Battl
 }
 
 func (r *Room) matchDepositActive(settings operation_setting.BattleSetting) bool {
-	return settings.MatchModeEnabled && r.matchPhase == matchPhaseRunning && settings.MatchEntryQuota > 0
+	return r.matchPhase == matchPhaseRunning && settings.MatchEntryQuota > 0
 }
 
 func (r *Room) remainingMatchDeposit(userId int) int {
@@ -1684,28 +1668,28 @@ func (r *Room) powerupSnapshots() []PowerupSnapshot {
 
 func (r *Room) broadcastSnapshot(now time.Time, settings operation_setting.BattleSetting) {
 	base := Snapshot{
-		Type:        messageTypeSnapshot,
-		RoomId:      r.id,
-		ServerTime:  now.UnixMilli(),
-		MapWidth:    settings.MapWidth,
-		MapHeight:   settings.MapHeight,
-		PlayerSpeed: settings.PlayerSpeed,
-		MatchPhase:  r.snapshotMatchPhase(settings),
-		Players:     make([]PlayerSnapshot, 0, len(r.players)),
-		Bullets:     make([]BulletSnapshot, 0, len(r.bullets)),
-		Platforms:   platformSnapshots(settings),
-		Powerups:    r.powerupSnapshots(),
-		Events:      append(make([]BattleEvent, 0, len(r.events)), r.events...),
+		Type:            messageTypeSnapshot,
+		RoomId:          r.id,
+		ServerTime:      now.UnixMilli(),
+		MapWidth:        settings.MapWidth,
+		MapHeight:       settings.MapHeight,
+		PlayerSpeed:     settings.PlayerSpeed,
+		MatchPhase:      r.matchPhase,
+		MatchEntryQuota: settings.MatchEntryQuota,
+		CapQuota:        settings.CapQuota,
+		Players:         make([]PlayerSnapshot, 0, len(r.players)),
+		Bullets:         make([]BulletSnapshot, 0, len(r.bullets)),
+		Platforms:       platformSnapshots(settings),
+		Powerups:        r.powerupSnapshots(),
+		Events:          append(make([]BattleEvent, 0, len(r.events)), r.events...),
 	}
-	if settings.MatchModeEnabled {
-		if !r.matchStartsAt.IsZero() {
-			base.MatchStartsAt = r.matchStartsAt.UnixMilli()
-		}
-		if !r.matchEndsAt.IsZero() {
-			base.MatchEndsAt = r.matchEndsAt.UnixMilli()
-		}
-		base.MatchMinPlayers = settings.MatchMinPlayers
+	if !r.matchStartsAt.IsZero() {
+		base.MatchStartsAt = r.matchStartsAt.UnixMilli()
 	}
+	if !r.matchEndsAt.IsZero() {
+		base.MatchEndsAt = r.matchEndsAt.UnixMilli()
+	}
+	base.MatchMinPlayers = settings.MatchMinPlayers
 	for _, p := range r.players {
 		playerSnapshot := PlayerSnapshot{
 			UserId:    p.UserId,
@@ -1761,16 +1745,6 @@ func (r *Room) pendingCapGain(userId int, settings operation_setting.BattleSetti
 	return totalCaps * settings.CapQuota
 }
 
-func (r *Room) snapshotMatchPhase(settings operation_setting.BattleSetting) string {
-	if !settings.MatchModeEnabled {
-		return matchPhaseFree
-	}
-	if r.matchPhase == "" || r.matchPhase == matchPhaseFree {
-		return matchPhaseWaiting
-	}
-	return r.matchPhase
-}
-
 func (r *Room) addEvent(eventType string, userId int, targetUserId int, quota int, capCount ...int) {
 	r.addEventWithReason(eventType, userId, targetUserId, quota, "", capCount...)
 }
@@ -1802,7 +1776,8 @@ func (r *Room) addEventWithReason(eventType string, userId int, targetUserId int
 	}
 }
 
-func normalizedSettings() operation_setting.BattleSetting {
+// MatchSettings is the single source of truth for admission, lobby and simulation.
+func MatchSettings() operation_setting.BattleSetting {
 	s := *operation_setting.GetBattleSetting()
 	s.MinDropQuota = clampInt(s.MinDropQuota, 0, 100000000)
 	s.MaxDropQuota = clampInt(s.MaxDropQuota, s.MinDropQuota, 100000000)
@@ -1823,7 +1798,13 @@ func normalizedSettings() operation_setting.BattleSetting {
 	s.DropPickupRadius = clampInt(s.DropPickupRadius, 8, 160)
 	s.DropExpireSeconds = clampInt(s.DropExpireSeconds, 3, 120)
 	s.IdleRoomTTLSeconds = clampInt(s.IdleRoomTTLSeconds, 5, 600)
-	s.MatchEntryQuota = clampInt(s.MatchEntryQuota, 0, 100000000)
+	// Old installations may still have free play selected or a zero deposit.
+	s.MatchModeEnabled = true
+	if s.MatchEntryQuota <= 0 {
+		s.MatchEntryQuota = operation_setting.DefaultMatchEntryQuota
+	}
+	s.MatchEntryQuota = clampInt(s.MatchEntryQuota, max(1, s.CapQuota), 100000000)
+	s.MaxRoundLossQuota = s.MatchEntryQuota
 	s.MatchMinPlayers = clampInt(s.MatchMinPlayers, 2, s.MaxPlayersPerRoom)
 	s.MatchDurationSecs = clampInt(s.MatchDurationSecs, 30, 86400)
 	if s.MatchStartAt < 0 {

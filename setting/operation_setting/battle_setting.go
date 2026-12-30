@@ -2,6 +2,8 @@ package operation_setting
 
 import "github.com/QuantumNous/new-api/setting/config"
 
+const DefaultMatchEntryQuota = 5000
+
 type BattleSetting struct {
 	Enabled              bool  `json:"enabled"`
 	HideRoomInput        bool  `json:"hide_room_input"`
@@ -55,8 +57,8 @@ var battleSetting = BattleSetting{
 	DropPickupRadius:     38,
 	DropExpireSeconds:    18,
 	IdleRoomTTLSeconds:   30,
-	MatchModeEnabled:     false,
-	MatchEntryQuota:      5000,
+	MatchModeEnabled:     true,
+	MatchEntryQuota:      DefaultMatchEntryQuota,
 	MatchMinPlayers:      4,
 	MatchDurationSecs:    300,
 	MatchStartAt:         0,
