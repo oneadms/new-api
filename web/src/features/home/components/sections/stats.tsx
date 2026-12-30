@@ -18,6 +18,10 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useTranslation } from 'react-i18next'
 
+import { getLobeIcon } from '@/lib/lobe-icon'
+
+const providers = ['OpenAI', 'Claude', 'Gemini', 'DeepSeek', 'Qwen', 'Grok']
+
 export function Stats() {
   const { t } = useTranslation()
   return (
@@ -25,29 +29,14 @@ export function Stats() {
       className='home-providers'
       aria-label={t('Multi-protocol Compatible')}
     >
-      <div className='home-container'>
-        <p className='home-eyebrow'>
-          {t('Many possibilities. One familiar API.')}
-        </p>
-        <div className='home-provider-names' aria-label={t('Models')}>
-          <span>OpenAI</span>
-          <span>
-            Claude
-            <span className='provider-asterisk' aria-hidden='true'>
-              ✳
-            </span>
-          </span>
-          <span>
-            Gemini
-            <span className='provider-spark' aria-hidden='true'>
-              ✦
-            </span>
-          </span>
-          <span>DeepSeek</span>
-          <span>Qwen</span>
-          <span>Llama</span>
-        </div>
-      </div>
+      <ul className='home-provider-names' aria-label={t('Models')}>
+        {providers.map((provider) => (
+          <li key={provider}>
+            <span aria-hidden='true'>{getLobeIcon(provider, 32)}</span>
+            {provider}
+          </li>
+        ))}
+      </ul>
     </section>
   )
 }

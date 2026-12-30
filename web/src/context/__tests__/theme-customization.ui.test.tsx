@@ -71,7 +71,7 @@ afterEach(() => {
 
 describe('theme preset preferences', () => {
   it.each([undefined, 'removed-preset'])(
-    'applies Anthropic colors and typography when the saved preset is %s',
+    'applies Celestial Gold and serif type when the saved preset is %s',
     (savedPreset) => {
       if (savedPreset) {
         localStorage.setItem(THEME_STORAGE_KEYS.preset, savedPreset)
@@ -81,8 +81,8 @@ describe('theme preset preferences', () => {
 
       expect(
         screen.getByRole('status', { name: 'Active preset' })
-      ).toHaveTextContent('anthropic')
-      expect(document.body).toHaveAttribute('data-theme-preset', 'anthropic')
+      ).toHaveTextContent('xianxia')
+      expect(document.body).toHaveAttribute('data-theme-preset', 'xianxia')
       expect(document.body).toHaveAttribute('data-theme-font', 'serif')
     }
   )
@@ -100,7 +100,7 @@ describe('theme preset preferences', () => {
     )
   })
 
-  it('restores Anthropic after resetting customization and reloading', async () => {
+  it('restores Celestial Gold after resetting customization and reloading', async () => {
     const user = userEvent.setup()
     localStorage.setItem(THEME_STORAGE_KEYS.preset, 'forest-whisper')
     localStorage.setItem(THEME_STORAGE_KEYS.font, 'sans')
@@ -110,14 +110,14 @@ describe('theme preset preferences', () => {
       screen.getByRole('button', { name: 'Reset customization' })
     )
 
-    expect(document.body).toHaveAttribute('data-theme-preset', 'anthropic')
+    expect(document.body).toHaveAttribute('data-theme-preset', 'xianxia')
     expect(document.body).toHaveAttribute('data-theme-font', 'serif')
     expect(localStorage.getItem(THEME_STORAGE_KEYS.preset)).toBeNull()
     view.unmount()
 
     renderThemeControls()
 
-    expect(document.body).toHaveAttribute('data-theme-preset', 'anthropic')
+    expect(document.body).toHaveAttribute('data-theme-preset', 'xianxia')
   })
 
   it('preserves an explicit choice of the base palette after reloading', async () => {

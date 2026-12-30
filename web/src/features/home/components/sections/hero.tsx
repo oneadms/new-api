@@ -27,9 +27,10 @@ import { useTranslation } from 'react-i18next'
 import { HolidayGreeting } from '@/components/holiday-greeting'
 import { Button } from '@/components/ui/button'
 import { useStatus } from '@/hooks/use-status'
-import { cn } from '@/lib/utils'
 
+import calligraphy from '../../calligraphy.webp'
 import { GatewayExperience } from '../gateway-experience'
+import { Stats } from './stats'
 
 interface HeroProps {
   className?: string
@@ -37,7 +38,7 @@ interface HeroProps {
 }
 
 export function Hero(props: HeroProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const { status } = useStatus()
   const docsUrl =
     (status?.docs_link as string | undefined) || 'https://docs.newapi.pro'
@@ -54,23 +55,27 @@ export function Hero(props: HeroProps) {
   }
 
   return (
-    <section className={cn('home-hero', props.className)}>
-      <div className='home-container home-hero-grid'>
+    <section className={props.className}>
+      <div className='home-hero'>
         <div className='home-hero-copy'>
-          <HolidayGreeting className='mb-4' />
-          <p className='home-eyebrow'>
-            <span className='home-signal-dot' />
-            {t('AI Application Infrastructure Foundation')}
-          </p>
           <h1>
-            {t('Every model.')}
-            <br />
-            <span>{t('One connection.')}</span>
+            {i18n.resolvedLanguage === 'zhCN' ? (
+              <img
+                src={calligraphy}
+                alt={t('Every model.') + t('One connection.')}
+                width={1280}
+                height={583}
+              />
+            ) : (
+              <>
+                {t('Every model.')}
+                <br />
+                <span>{t('One connection.')}</span>
+              </>
+            )}
           </h1>
           <p className='home-hero-description'>
-            {t(
-              'Bring your models, keys, and usage together. One gateway, from your first request to your next big idea.'
-            )}
+            {t('One API for the world’s leading AI models.')}
           </p>
           <div className='home-hero-actions'>
             <Button size='lg' render={<Link to={actionUrl} />}>
@@ -81,6 +86,21 @@ export function Hero(props: HeroProps) {
               {t('Explore models')}
             </Button>
           </div>
+        </div>
+      </div>
+      <Stats />
+      <div className='home-container home-hero-grid home-section'>
+        <div className='home-section-heading'>
+          <HolidayGreeting className='mb-4' />
+          <p className='home-eyebrow'>
+            {t('AI Application Infrastructure Foundation')}
+          </p>
+          <h2>{t('Many possibilities. One familiar API.')}</h2>
+          <p>
+            {t(
+              'Bring your models, keys, and usage together. One gateway, from your first request to your next big idea.'
+            )}
+          </p>
           <a
             className='home-docs-link'
             href={docsUrl}

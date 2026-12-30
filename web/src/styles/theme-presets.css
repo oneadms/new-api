@@ -403,6 +403,41 @@ For commercial licensing, please contact support@quantumnous.com
   --skeleton-highlight: oklch(0.415 0 0);
 }
 
+/* 宣纸与墨色共用同一套表面层级，深浅模式分别用赭金和亮金保证对比度。 */
+[data-theme-preset='xianxia'] {
+  --background: #faf7ef;
+  --foreground: #26231e;
+  --primary: #845318;
+  --primary-foreground: #fffaf0;
+  --secondary: #efe6d5;
+  --secondary-foreground: var(--foreground);
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-ring: var(--primary);
+  --ring: var(--primary);
+  --chart-1: var(--primary);
+  --chart-2: #287461;
+  --chart-3: #456582;
+  --chart-4: #ac5628;
+  --chart-5: #835486;
+  --radius: 0.625rem;
+  --font-display: var(--font-serif);
+}
+.dark [data-theme-preset='xianxia'] {
+  --background: #0c141d;
+  --foreground: #f8efdc;
+  --primary: #f1c779;
+  --primary-foreground: #251a0a;
+  --secondary: #202932;
+  --chart-2: #75cbb6;
+  --chart-3: #89b8df;
+  --chart-4: #f59b69;
+  --chart-5: #c5a2de;
+}
+
 /* Overview accents mirror the public blue/cyan/violet palette by default.
  * Named presets map those slots to their own chart palette so the overview
  * stays coherent with the user's selected theme. */
@@ -428,8 +463,8 @@ For commercial licensing, please contact support@quantumnous.com
  *     cards/borders rather than tinting them with the clay accent).
  *   - `simple-large`: keeps intentionally neutral, high-contrast surfaces. */
 [data-theme-preset]:not([data-theme-preset='default']):not(
-  [data-theme-preset='anthropic']
-):not([data-theme-preset='simple-large']) {
+    [data-theme-preset='anthropic']
+  ):not([data-theme-preset='simple-large']) {
   --card: color-mix(in oklch, var(--primary) 3%, var(--background));
   --popover: color-mix(in oklch, var(--primary) 5%, var(--background));
   --muted: color-mix(in oklch, var(--primary) 7%, var(--background));
